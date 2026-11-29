@@ -27,6 +27,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
   const eyeHistoryRef = useRef<{ openness: number; time: number }[]>([]);
   const lastBlinkRef = useRef(0);
   const hasCapturedRef = useRef(false);
+  const alignedFramesRef = useRef(0);
 
   useEffect(() => {
     let activeStream: MediaStream | null = null;
@@ -72,6 +73,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
   useEffect(() => {
     if (isScanning && scanStatus === 'idle') {
       hasCapturedRef.current = false;
+      alignedFramesRef.current = 0;
       setBlinkPrompt('idle');
       eyeHistoryRef.current = [];
     }
@@ -93,7 +95,10 @@ export const CameraView: React.FC<CameraViewProps> = ({
       setDetectionState(result);
 
       if (result.hasFace && result.alignmentStatus === 'aligned' && result.lightingStatus === 'good') {
+        alignedFramesRef.current++;
+
         // Track eye openness dynamics for blink confirmation
+        let didBlink = false;
         if (result.eyeOpenness !== undefined) {
           const now = Date.now();
           eyeHistoryRef.current.push({ openness: result.eyeOpenness, time: now });
@@ -105,26 +110,31 @@ export const CameraView: React.FC<CameraViewProps> = ({
             const minRecent = Math.min(...hist.map((h) => h.openness));
             const maxRecent = Math.max(...hist.map((h) => h.openness));
 
-            // Eye blink detection: dip in openness below 0.28 and return above 0.40 within 150-450ms
-            const didBlink = maxRecent >= 0.38 && minRecent <= 0.25 && current >= 0.34;
+            // Eye blink detection: dip in openness below 0.28 and return above 0.32 within 150-450ms
+            didBlink = maxRecent >= 0.36 && minRecent <= 0.25 && current >= 0.32;
 
-            if (didBlink && now - lastBlinkRef.current > 1500) {
-              lastBlinkRef.current = now;
-              result.blinkDetected = true;
-              setBlinkPrompt('confirmed');
-
-              if (!hasCapturedRef.current) {
-                hasCapturedRef.current = true;
-                onFaceCaptured(result);
-              }
-            } else if (minRecent <= 0.25 && current < 0.34) {
+            if (minRecent <= 0.25 && current < 0.32) {
               setBlinkPrompt('blinking');
             } else {
               setBlinkPrompt('looking');
             }
           }
         }
+
+        // Trigger capture on either:
+        // 1. Natural eye blink confirmed
+        // 2. Steady face alignment inside the oval for ~1.8 seconds (13 frames) as auto-capture fallback
+        const isSteadyAligned = alignedFramesRef.current >= 13;
+
+        if ((didBlink || isSteadyAligned) && !hasCapturedRef.current) {
+          lastBlinkRef.current = Date.now();
+          result.blinkDetected = true;
+          setBlinkPrompt('confirmed');
+          hasCapturedRef.current = true;
+          onFaceCaptured(result);
+        }
       } else {
+        alignedFramesRef.current = 0;
         setBlinkPrompt('idle');
       }
     }, 140);
@@ -245,7 +255,8 @@ export const CameraView: React.FC<CameraViewProps> = ({
 
             {/* OVAL GUIDE VIEWPORT */}
             <div
-              className={`w-64 h-80 sm:w-72 sm:h-92 rounded-[50%] border-4 transition-all duration-300 relative flex flex-col items-center justify-between p-4 ${ringClasses}`}
+              onClick={handleManualCapture}
+              className={`w-64 h-80 sm:w-72 sm:h-92 rounded-[50%] border-4 transition-all duration-300 relative flex flex-col items-center justify-between p-4 pointer-events-auto cursor-pointer ${ringClasses}`}
               style={{
                 boxShadow:
                   scanStatus === 'success'
@@ -315,7 +326,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
             <button
               type="button"
               onClick={handleManualCapture}
-              disabled={!detectionState?.hasFace || scanStatus === 'scanning' || scanStatus === 'success'}
+              disabled={scanStatus === 'scanning' || scanStatus === 'success'}
               className="px-3.5 py-1.5 bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-40 text-white rounded-xl font-bold text-xs transition flex items-center space-x-1.5 cursor-pointer shadow-md active:scale-95"
             >
               <span>📸</span>
