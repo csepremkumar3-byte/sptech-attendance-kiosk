@@ -18,7 +18,7 @@ provider:
     JWT_EXPIRES_IN: 7d
     FACE_SIMILARITY_THRESHOLD: 0.55
     AWS_REKOGNITION_COLLECTION_ID: sptech_employee_faces
-    AWS_S3_BUCKET: ${env:AWS_S3_BUCKET, ''}
+    AWS_S3_BUCKET: ${env:AWS_S3_BUCKET, 'sptech-attendance-photos-0416'}
   iam:
     role:
       statements:

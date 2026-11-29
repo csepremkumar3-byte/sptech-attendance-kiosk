@@ -23,6 +23,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Trust reverse proxy for AWS API Gateway / Lambda
+app.set('trust proxy', 1);
+
 // Security & Middlewares
 app.use(helmet({
   contentSecurityPolicy: false,
@@ -42,6 +45,7 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 1000,
+  validate: { xForwardedForHeader: false },
   message: { success: false, message: 'Too many requests, please try again later.' }
 });
 app.use('/api/', limiter);
