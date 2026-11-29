@@ -163,11 +163,12 @@ export const CameraView: React.FC<CameraViewProps> = ({
 
   // Ring Color States:
   // GREEN: Verified successfully
-  // RED: Error (Lighting issue, not in oval, not detected, or face not matched)
-  // BLUE / AMBER: Aligned inside oval, blinking/scanning
-  let ringClasses = 'border-rose-500/80 ring-4 ring-rose-500/30';
-  let badgeClasses = 'bg-rose-600/95 text-white border-rose-400';
-  let displayMessage = detectionState?.guidanceMessage || 'Fit face inside the oval';
+  // RED: Only on actual error or AWS Rekognition rejection
+  // BLUE / SKY: Default ready state & face alignment
+  // AMBER: Blinking or verifying
+  let ringClasses = 'border-[#1A73C7] ring-4 ring-[#1A73C7]/40 shadow-[0_0_20px_rgba(26,115,199,0.4)]';
+  let badgeClasses = 'bg-[#1A73C7]/90 text-white border-sky-400';
+  let displayMessage = detectionState?.guidanceMessage || '👁️ Fit face inside the oval — Hold steady or blink';
 
   if (scanStatus === 'success') {
     ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60 shadow-[0_0_35px_rgba(47,168,79,0.7)] animate-pulse';
@@ -178,9 +179,13 @@ export const CameraView: React.FC<CameraViewProps> = ({
     badgeClasses = 'bg-rose-600 text-white border-rose-400 shadow-lg';
     displayMessage = errorMessage || '❌ Face Not Recognized — Please Try Again';
   } else if (scanStatus === 'scanning') {
-    ringClasses = 'border-sky-400 ring-6 ring-sky-400/60 shadow-[0_0_30px_rgba(56,189,248,0.7)]';
-    badgeClasses = 'bg-sky-600 text-white border-sky-300';
-    displayMessage = '⏳ Matching with AWS Rekognition...';
+    ringClasses = 'border-amber-400 ring-6 ring-amber-400/60 shadow-[0_0_30px_rgba(251,191,36,0.7)] animate-pulse';
+    badgeClasses = 'bg-amber-600 text-white border-amber-300';
+    displayMessage = '⏳ Matching face with AWS Rekognition...';
+  } else if (detectionState?.lightingStatus === 'too_dark') {
+    ringClasses = 'border-amber-500 ring-4 ring-amber-500/50 shadow-[0_0_20px_rgba(245,158,11,0.5)]';
+    badgeClasses = 'bg-amber-600 text-white border-amber-400';
+    displayMessage = '💡 Lighting too dim — face a light source';
   } else if (isAligned) {
     if (blinkPrompt === 'confirmed') {
       ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60 shadow-[0_0_30px_rgba(47,168,79,0.7)]';
@@ -191,9 +196,9 @@ export const CameraView: React.FC<CameraViewProps> = ({
       badgeClasses = 'bg-amber-500 text-white border-amber-300';
       displayMessage = '👁️ Blinking detected...';
     } else {
-      ringClasses = 'border-[#1A73C7] ring-6 ring-[#1A73C7]/60 shadow-[0_0_25px_rgba(26,115,199,0.6)]';
-      badgeClasses = 'bg-[#1A73C7] text-white border-sky-300';
-      displayMessage = '👁️ Face Aligned! Blink eyes to punch';
+      ringClasses = 'border-sky-400 ring-6 ring-sky-400/60 shadow-[0_0_25px_rgba(56,189,248,0.6)]';
+      badgeClasses = 'bg-sky-600 text-white border-sky-300';
+      displayMessage = '👁️ Face in oval! Hold steady or blink';
     }
   }
 

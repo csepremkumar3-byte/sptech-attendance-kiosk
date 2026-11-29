@@ -30,7 +30,7 @@ const Shift = sequelize.define('Shift', {
   ot_rate_multiplier: {
     type: DataTypes.FLOAT,
     allowNull: false,
-    defaultValue: 1.5,
+    defaultValue: 1.0,
   },
 }, {
   tableName: 'shifts',

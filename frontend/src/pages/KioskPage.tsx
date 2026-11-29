@@ -159,13 +159,14 @@ export const KioskPage: React.FC = () => {
 
           setPunchResult({
             employee: res.employee,
-            punchName: res.punchName || 'Attendance Marked',
+            punchName: res.punchName || (res.alreadyPunched ? 'Already Recorded' : 'Attendance Marked'),
             time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
             daily_status: res.attendance?.daily_status || 'PRESENT',
             hours_worked: res.attendance?.hours_worked,
             ot_hours: res.attendance?.ot_hours,
             isManual: false,
             isMasked: res.isMasked,
+            alreadyPunched: res.alreadyPunched,
           });
 
           // Countdown 2.5 seconds and automatically transition to next worker
@@ -591,6 +592,11 @@ export const KioskPage: React.FC = () => {
                           <p className="text-[11px] text-slate-500 font-mono">
                             {punchResult.employee?.employee_code} • {punchResult.punchName} at {punchResult.time}
                           </p>
+                          {punchResult.alreadyPunched && (
+                            <p className="text-[10px] text-emerald-700 font-bold mt-0.5 animate-pulse">
+                              ✓ Already Checked In — No Duplicate Punch!
+                            </p>
+                          )}
                         </div>
                         <span className="px-2 py-0.5 rounded-full bg-[#2FA84F] text-white text-[10px] font-bold shrink-0">
                           {punchResult.daily_status}

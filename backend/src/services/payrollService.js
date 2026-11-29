@@ -52,7 +52,7 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
 
   const regularHours = Math.max(0, totalWorkedHours - totalOtHours);
   const hourlyRate = employee.salary_per_hour || 150.0;
-  const otMultiplier = employee.shift ? (employee.shift.ot_rate_multiplier || 1.5) : 1.5;
+  const otMultiplier = employee.shift ? (employee.shift.ot_rate_multiplier ?? 1.0) : 1.0;
 
   // Base Pay = Regular Hours * Salary Per Hour
   const basePay = Math.round(regularHours * hourlyRate * 100) / 100;

@@ -170,6 +170,38 @@ export async function processPunch({
     });
   }
 
+  // 4a. Check the most recent punch timestamp for duplicate punch prevention (3-minute cooldown)
+  const recentPunches = [
+    { type: 4, name: 'Evening Out', time: attendance.evening_out_punch },
+    { type: 3, name: 'Lunch In', time: attendance.lunch_in_punch },
+    { type: 2, name: 'Lunch Out', time: attendance.lunch_out_punch },
+    { type: 1, name: 'Morning In', time: attendance.morning_in_punch },
+  ].filter(p => p.time !== null);
+
+  if (recentPunches.length > 0) {
+    const lastPunch = recentPunches[0];
+    const diffSeconds = (punchDate.getTime() - new Date(lastPunch.time).getTime()) / 1000;
+
+    // COOLDOWN: If scanned again within 3 minutes (180 seconds), prevent duplicate punch & reassure worker!
+    if (diffSeconds < 180 && !punch_type) {
+      const formattedTime = new Date(lastPunch.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      return {
+        alreadyPunched: true,
+        punchName: `${lastPunch.name} (Already Marked)`,
+        message: `✓ You already punched ${lastPunch.name} at ${formattedTime}. Your attendance is recorded!`,
+        attendance,
+        employee: {
+          id: employee.id,
+          name: employee.name,
+          employee_code: employee.employee_code,
+          department: employee.department,
+          designation: employee.designation,
+          profile_photo: employee.profile_photo,
+        }
+      };
+    }
+  }
+
   // Determine punch type if not explicitly supplied
   let targetPunch = punch_type;
   if (!targetPunch) {
