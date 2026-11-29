@@ -34,6 +34,7 @@ router.get('/employees/:id', authenticate, empCtrl.getEmployeeById);
 router.post('/employees', authenticate, requireAdmin, empCtrl.createEmployee);
 router.put('/employees/:id', authenticate, requireAdmin, empCtrl.updateEmployee);
 router.post('/employees/:id/face', authenticate, requireAdmin, empCtrl.enrollFace);
+router.post('/employees/:id/enroll-face', authenticate, requireAdmin, empCtrl.enrollFace);
 
 // 4. Kiosks
 router.get('/kiosks', kioskCtrl.getAllKiosks);
