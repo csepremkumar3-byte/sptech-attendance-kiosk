@@ -131,7 +131,20 @@ export async function searchEmployeeFace(imageBase64, similarityThreshold = 80) 
     QualityFilter: 'AUTO',
   });
 
-  const response = await rekognition.send(command);
+  let response;
+  try {
+    response = await rekognition.send(command);
+  } catch (err) {
+    if (err.name === 'InvalidParameterException' || err.message?.toLowerCase().includes('no faces')) {
+      return {
+        matched: false,
+        noFaceDetected: true,
+        message: 'No human face detected in camera stream. Position face clearly inside the oval.',
+        highestSimilarity: 0,
+      };
+    }
+    throw err;
+  }
 
   if (!response.FaceMatches || response.FaceMatches.length === 0) {
     return {

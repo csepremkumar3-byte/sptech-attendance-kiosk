@@ -163,17 +163,21 @@ export async function identifyAndPunch(req, res) {
           status: 'FAILED',
           similarity_score: rekMatch?.similarity ? rekMatch.similarity / 100 : 0,
           liveness_score: livenessScore ? parseFloat(livenessScore) : 0.85,
-          failure_reason: 'Face not recognized in AWS Rekognition collection'
+          failure_reason: rekMatch?.noFaceDetected
+            ? 'No human face detected by AWS Rekognition'
+            : 'Face not recognized in AWS Rekognition collection'
         });
       } catch (logErr) {
         console.warn('FaceVerificationLog error:', logErr.message);
       }
 
-      return res.status(401).json({
-        success: false,
+      return res.json({
+        success: true,
         matched: false,
         similarity: rekMatch?.similarity ? rekMatch.similarity / 100 : 0,
-        message: 'Face not recognized in AWS Rekognition. Position clearly or contact Administrator.'
+        message: rekMatch?.noFaceDetected
+          ? '⚠️ No human face detected. Please face the camera directly.'
+          : '❌ Face not recognized in AWS Rekognition. Please contact Administrator.'
       });
     }
 

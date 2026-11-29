@@ -94,7 +94,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
 
       setDetectionState(result);
 
-      if (result.hasFace && result.alignmentStatus === 'aligned' && result.lightingStatus === 'good') {
+      if (result.hasFace && result.lightingStatus !== 'too_dark') {
         alignedFramesRef.current++;
 
         // Track eye openness dynamics for blink confirmation
@@ -110,10 +110,10 @@ export const CameraView: React.FC<CameraViewProps> = ({
             const minRecent = Math.min(...hist.map((h) => h.openness));
             const maxRecent = Math.max(...hist.map((h) => h.openness));
 
-            // Eye blink detection: dip in openness below 0.28 and return above 0.32 within 150-450ms
-            didBlink = maxRecent >= 0.36 && minRecent <= 0.25 && current >= 0.32;
+            // Eye blink detection: dip in openness below 0.28 and return above 0.30 within 150-450ms
+            didBlink = maxRecent >= 0.35 && minRecent <= 0.26 && current >= 0.30;
 
-            if (minRecent <= 0.25 && current < 0.32) {
+            if (minRecent <= 0.26 && current < 0.30) {
               setBlinkPrompt('blinking');
             } else {
               setBlinkPrompt('looking');
@@ -123,8 +123,8 @@ export const CameraView: React.FC<CameraViewProps> = ({
 
         // Trigger capture on either:
         // 1. Natural eye blink confirmed
-        // 2. Steady face alignment inside the oval for ~1.8 seconds (13 frames) as auto-capture fallback
-        const isSteadyAligned = alignedFramesRef.current >= 13;
+        // 2. Steady face alignment inside the oval for ~1.2 seconds (8 frames) as auto-capture fallback
+        const isSteadyAligned = alignedFramesRef.current >= 8;
 
         if ((didBlink || isSteadyAligned) && !hasCapturedRef.current) {
           lastBlinkRef.current = Date.now();
@@ -143,10 +143,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
   }, [stream, isScanning, onFaceCaptured]);
 
   const handleManualCapture = () => {
-    if (detectionState && detectionState.hasFace && !hasCapturedRef.current) {
-      hasCapturedRef.current = true;
-      onFaceCaptured(detectionState);
-    } else if (videoRef.current && canvasRef.current && !hasCapturedRef.current) {
+    if (videoRef.current && canvasRef.current) {
       hasCapturedRef.current = true;
       const res = extractFaceBiometrics(videoRef.current, canvasRef.current, previousFrames.current);
       onFaceCaptured(res);

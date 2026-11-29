@@ -244,23 +244,19 @@ export function extractFaceBiometrics(
   const contrast = avgForehead > 0 ? (avgForehead - avgEye) / avgForehead : 0.3;
   const eyeOpenness = Math.max(0.05, Math.min(1.0, Math.round((contrast / 0.35) * 100) / 100));
 
-  // 7. Fast Cropped Snapshot for AWS Rekognition (Centering the face oval, ~35KB)
-  const cropSize = Math.round(Math.max(faceDim * 1.35, vidW * 0.55));
-  const cropX = Math.max(0, Math.min(vidW - cropSize, Math.round(faceCenterX - cropSize / 2)));
-  const cropY = Math.max(0, Math.min(vidH - cropSize, Math.round(faceCenterY - cropSize * 0.5)));
-
+  // 7. Full Natural Frame for AWS Rekognition Neural Embedding Matching (~45KB)
   let croppedDataUrl: string | undefined = undefined;
   try {
     const snapCanvas = document.createElement('canvas');
-    snapCanvas.width = 380;
-    snapCanvas.height = 460;
+    snapCanvas.width = 480;
+    snapCanvas.height = 640;
     const sCtx = snapCanvas.getContext('2d');
     if (sCtx) {
-      sCtx.drawImage(videoElement, cropX, cropY, cropSize, Math.round(cropSize * 1.2), 0, 0, 380, 460);
-      croppedDataUrl = snapCanvas.toDataURL('image/jpeg', 0.82);
+      sCtx.drawImage(videoElement, 0, 0, vidW, vidH, 0, 0, 480, 640);
+      croppedDataUrl = snapCanvas.toDataURL('image/jpeg', 0.85);
     }
   } catch (e) {
-    croppedDataUrl = canvasElement.toDataURL('image/jpeg', 0.78);
+    croppedDataUrl = canvasElement.toDataURL('image/jpeg', 0.80);
   }
 
   return {
