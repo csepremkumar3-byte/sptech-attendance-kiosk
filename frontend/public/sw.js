@@ -1,14 +1,11 @@
-const CACHE_NAME = 'sptech-kiosk-cache-v3';
+const CACHE_NAME = 'sptech-kiosk-cache-v4';
 const STATIC_ASSETS = [
-  '/',
-  '/kiosk',
-  '/index.html',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512.png',
 ];
 
-// Install: Cache initial assets and immediately activate
+// Install: Cache ONLY static icons/manifest and immediately activate
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
@@ -18,14 +15,14 @@ self.addEventListener('install', (event) => {
   );
 });
 
-// Activate: Delete ALL old caches immediately
+// Activate: Delete ALL old caches immediately and claim clients
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
         keys.map((key) => {
           if (key !== CACHE_NAME) {
-            console.log('[SW] Deleting old cache:', key);
+            console.log('[SW] Purging old cache bucket:', key);
             return caches.delete(key);
           }
         })
@@ -34,35 +31,42 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Fetch: Network-First with Cache Fallback (Never get stuck with stale cache)
+// Fetch: Never cache HTML or navigation — always fresh from network!
 self.addEventListener('fetch', (event) => {
-  // Let API requests pass directly to network
-  if (event.request.url.includes('/api/')) {
+  // Pass through all API requests and non-GET requests directly
+  if (event.request.method !== 'GET' || event.request.url.includes('/api/')) {
     return;
   }
 
-  // Network-First strategy: Always fetch fresh, fallback to cache if offline
-  event.respondWith(
-    fetch(event.request)
-      .then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
-          const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseToCache);
-          });
-        }
-        return networkResponse;
+  // Navigation requests (HTML pages) MUST ALWAYS bypass cache for zero-stale updates
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request, { cache: 'no-cache' }).catch(() => {
+        return caches.match('/index.html') || new Response('Offline', { status: 503 });
       })
-      .catch(() => {
-        // If offline, serve from cache
-        return caches.match(event.request).then((cachedResponse) => {
-          if (cachedResponse) {
-            return cachedResponse;
+    );
+    return;
+  }
+
+  // Static hashed assets (/assets/index-xxx.js/css) can use Cache-First safely
+  if (event.request.url.includes('/assets/')) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const toCache = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, toCache));
           }
-          if (event.request.mode === 'navigate') {
-            return caches.match('/index.html');
-          }
+          return networkResponse;
         });
       })
+    );
+    return;
+  }
+
+  // Default: Network-First
+  event.respondWith(
+    fetch(event.request).catch(() => caches.match(event.request))
   );
 });

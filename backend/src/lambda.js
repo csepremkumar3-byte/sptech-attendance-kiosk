@@ -10,12 +10,10 @@ async function setupLambda(event, context) {
   if (!isInitialized) {
     try {
       await sequelize.authenticate();
-      await sequelize.sync({ alter: true });
-      await seedInitialData();
       isInitialized = true;
-      console.log('✓ AWS Lambda initialized with database connection');
+      console.log('✓ AWS Lambda connected to database (fast startup)');
     } catch (err) {
-      console.error('Lambda DB init error:', err);
+      console.error('Lambda DB connection error:', err);
     }
   }
   serverlessExpressInstance = serverlessExpress({ app });
