@@ -125,10 +125,10 @@ export const KioskPage: React.FC = () => {
   const handleFaceCaptured = async (faceResult: FaceDetectionResult) => {
     // Debounce scans so it doesn't repeatedly fire
     const now = Date.now();
-    if (now - lastScanTimeRef.current < 3000 || isAnalyzingFace || punchResult) return;
+    if (now - lastScanTimeRef.current < 2000 || isAnalyzingFace || punchResult) return;
     lastScanTimeRef.current = now;
 
-    if (!faceResult.hasFace || faceResult.embedding.length === 0) return;
+    if (!faceResult.image) return;
 
     setIsAnalyzingFace(true);
     setFaceError(null);
