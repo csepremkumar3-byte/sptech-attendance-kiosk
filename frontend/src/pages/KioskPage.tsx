@@ -31,6 +31,7 @@ export const KioskPage: React.FC = () => {
   const [isAnalyzingFace, setIsAnalyzingFace] = useState(false);
   const [faceError, setFaceError] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState<'idle' | 'scanning' | 'success' | 'failure'>('idle');
+  const [matchedWorkerName, setMatchedWorkerName] = useState<string | null>(null);
   const [resetCountdown, setResetCountdown] = useState(3);
   const lastScanTimeRef = useRef<number>(0);
 
@@ -147,6 +148,8 @@ export const KioskPage: React.FC = () => {
         if (res.success && res.matched) {
           // GREEN LIGHT: Verification Success
           setScanStatus('success');
+          const empName = res.employee?.name || res.employee?.employee_code || 'Worker';
+          setMatchedWorkerName(empName);
           confetti({
             particleCount: 45,
             spread: 55,
@@ -165,24 +168,25 @@ export const KioskPage: React.FC = () => {
             isMasked: res.isMasked,
           });
 
-          // Countdown 3 seconds and automatically transition to next user
-          let count = 3;
+          // Countdown 2.5 seconds and automatically transition to next worker
+          let count = 2;
           setResetCountdown(count);
           const interval = setInterval(() => {
             count -= 1;
             setResetCountdown(count);
             if (count <= 0) clearInterval(interval);
-          }, 1000);
+          }, 800);
 
           setTimeout(() => {
             setPunchResult(null);
+            setMatchedWorkerName(null);
             setScanStatus('idle');
             setFaceError(null);
-          }, 3200);
+          }, 2400);
         } else {
           // RED LIGHT: Unmatched / Face Not Recognized
           setScanStatus('failure');
-          setFaceError(res.message || 'Face not recognized. Please align face clearly or try again.');
+          setFaceError(res.message || 'Face not recognized in system. Please try again.');
           setTimeout(() => {
             setScanStatus('idle');
             setFaceError(null);
@@ -196,7 +200,7 @@ export const KioskPage: React.FC = () => {
     } catch (err: any) {
       // RED LIGHT: Error / Face match rejection
       setScanStatus('failure');
-      setFaceError(err.message || 'Face not recognized. Please align face clearly or try again.');
+      setFaceError(err.message || 'Face not recognized in system. Please try again.');
       setTimeout(() => {
         setScanStatus('idle');
         setFaceError(null);
@@ -395,8 +399,8 @@ export const KioskPage: React.FC = () => {
 
       {/* Main Kiosk Viewport (Optimized for Mobile Phones 360px up to Full HD 1920x1080 Desktops) */}
       <main className="flex-1 w-full max-w-6xl 2xl:max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 flex flex-col justify-center">
-        {/* Attendance Confirmed Receipt View */}
-        {punchResult ? (
+        {/* Attendance Confirmed Receipt View (Manual Mode Fallback) */}
+        {punchResult && punchResult.isManual ? (
           <div className="max-w-xl mx-auto w-full bg-white border border-[#E4E7EB] rounded-3xl p-6 sm:p-7 shadow-sm text-center space-y-4 animate-in fade-in zoom-in duration-200">
             {/* Employee Profile Photo or Green Checkmark */}
             {punchResult.employee?.profile_photo ? (
@@ -555,13 +559,59 @@ export const KioskPage: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Camera Viewfinder */}
+                  {/* Camera Viewfinder with Dynamic Oval Guide & Top Alert Message */}
                   <CameraView
                     onFaceCaptured={handleFaceCaptured}
-                    isScanning={!isAnalyzingFace && !punchResult}
+                    isScanning={!isAnalyzingFace && scanStatus !== 'success'}
                     autoCaptureOnReady={true}
                     scanStatus={scanStatus}
+                    matchedEmployeeName={matchedWorkerName}
+                    errorMessage={faceError}
                   />
+
+                  {/* Immediate Punch Confirmation Banner for Face Mode */}
+                  {punchResult && !punchResult.isManual && (
+                    <div className="p-3.5 rounded-2xl bg-emerald-50/95 border border-emerald-200 text-slate-800 space-y-2.5 animate-in fade-in zoom-in-95">
+                      <div className="flex items-center space-x-3">
+                        {punchResult.employee?.profile_photo ? (
+                          <img
+                            src={punchResult.employee.profile_photo}
+                            alt={punchResult.employee.name}
+                            className="w-12 h-12 rounded-xl object-cover border-2 border-[#2FA84F] shadow-xs shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-[#2FA84F] text-white flex items-center justify-center text-lg font-bold shrink-0">
+                            ✓
+                          </div>
+                        )}
+                        <div className="text-left flex-1 min-w-0">
+                          <h4 className="text-sm font-bold text-slate-900 truncate">
+                            {punchResult.employee?.name}
+                          </h4>
+                          <p className="text-[11px] text-slate-500 font-mono">
+                            {punchResult.employee?.employee_code} • {punchResult.punchName} at {punchResult.time}
+                          </p>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-[#2FA84F] text-white text-[10px] font-bold shrink-0">
+                          {punchResult.daily_status}
+                        </span>
+                      </div>
+
+                      {/* Smooth Auto-Next Progress Bar */}
+                      <div className="space-y-1 pt-1 border-t border-emerald-100">
+                        <div className="flex justify-between text-[10px] text-slate-500 font-medium">
+                          <span>Next worker ready in:</span>
+                          <span className="font-bold text-[#1A73C7] font-mono">{resetCountdown}s</span>
+                        </div>
+                        <div className="w-full bg-emerald-200/60 rounded-full h-1.5 overflow-hidden">
+                          <div
+                            className="bg-[#2FA84F] h-full transition-all duration-800 ease-linear rounded-full"
+                            style={{ width: `${(resetCountdown / 2) * 100}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Status Indicator */}
                   <div className="flex items-center justify-center text-xs pt-1">

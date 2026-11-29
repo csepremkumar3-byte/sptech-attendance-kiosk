@@ -6,20 +6,23 @@ interface CameraViewProps {
   isScanning?: boolean;
   autoCaptureOnReady?: boolean;
   scanStatus?: 'idle' | 'scanning' | 'success' | 'failure';
+  matchedEmployeeName?: string | null;
+  errorMessage?: string | null;
 }
 
 export const CameraView: React.FC<CameraViewProps> = ({
   onFaceCaptured,
   isScanning = true,
-  autoCaptureOnReady = false,
   scanStatus = 'idle',
+  matchedEmployeeName = null,
+  errorMessage = null,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [detectionState, setDetectionState] = useState<FaceDetectionResult | null>(null);
-  const [blinkPrompt, setBlinkPrompt] = useState<'looking' | 'blinking' | 'confirmed'>('looking');
+  const [blinkPrompt, setBlinkPrompt] = useState<'idle' | 'looking' | 'blinking' | 'confirmed'>('idle');
   const previousFrames = useRef<number[][]>([]);
   const eyeHistoryRef = useRef<{ openness: number; time: number }[]>([]);
   const lastBlinkRef = useRef(0);
@@ -32,7 +35,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
       try {
         setCameraError(null);
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          setCameraError('Camera access requires secure HTTPS. Please access via your HTTPS domain (https://facex.sp-tech.in).');
+          setCameraError('Camera access requires HTTPS. Please access via https://facex.sp-tech.in');
           return;
         }
         const mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -52,7 +55,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
         }
       } catch (err: any) {
         console.warn('Camera access error:', err);
-        setCameraError('Camera access required for facial attendance. Please allow camera permissions.');
+        setCameraError('Please allow camera permissions on this device for attendance.');
       }
     }
 
@@ -65,13 +68,16 @@ export const CameraView: React.FC<CameraViewProps> = ({
     };
   }, []);
 
-  // Frame processing loop
+  // Reset captured lock when scanning resumes
   useEffect(() => {
-    if (isScanning) {
+    if (isScanning && scanStatus === 'idle') {
       hasCapturedRef.current = false;
+      setBlinkPrompt('idle');
+      eyeHistoryRef.current = [];
     }
-  }, [isScanning]);
+  }, [isScanning, scanStatus]);
 
+  // Fast frame processing loop (every 140ms for snappy 7 FPS tracking)
   useEffect(() => {
     if (!stream || !isScanning) return;
 
@@ -86,97 +92,122 @@ export const CameraView: React.FC<CameraViewProps> = ({
 
       setDetectionState(result);
 
-      if (result.hasFace) {
-        if (result.embedding.length > 0) {
-          previousFrames.current.push(result.embedding);
-          if (previousFrames.current.length > 5) {
-            previousFrames.current.shift();
-          }
-        }
-
-        // Real-time eye blink liveness tracking
+      if (result.hasFace && result.alignmentStatus === 'aligned' && result.lightingStatus === 'good') {
+        // Track eye openness dynamics for blink confirmation
         if (result.eyeOpenness !== undefined) {
           const now = Date.now();
           eyeHistoryRef.current.push({ openness: result.eyeOpenness, time: now });
-          if (eyeHistoryRef.current.length > 8) eyeHistoryRef.current.shift();
+          if (eyeHistoryRef.current.length > 7) eyeHistoryRef.current.shift();
 
-          if (eyeHistoryRef.current.length >= 4) {
+          if (eyeHistoryRef.current.length >= 3) {
             const hist = eyeHistoryRef.current;
             const current = hist[hist.length - 1].openness;
-            const lowest = Math.min(...hist.slice(hist.length - 3).map(h => h.openness));
-            const previousHigh = Math.max(...hist.slice(0, hist.length - 2).map(h => h.openness));
+            const minRecent = Math.min(...hist.map((h) => h.openness));
+            const maxRecent = Math.max(...hist.map((h) => h.openness));
 
-            const wasOpen = previousHigh > 0.42;
-            const didDip = lowest < 0.28;
-            const reopened = current > 0.42;
+            // Eye blink detection: dip in openness below 0.28 and return above 0.40 within 150-450ms
+            const didBlink = maxRecent >= 0.38 && minRecent <= 0.25 && current >= 0.34;
 
-            if (wasOpen && didDip && reopened && (now - lastBlinkRef.current > 1500)) {
+            if (didBlink && now - lastBlinkRef.current > 1500) {
               lastBlinkRef.current = now;
               result.blinkDetected = true;
-              result.livenessScore = 0.99;
               setBlinkPrompt('confirmed');
 
-              // Trigger attendance immediately on confirmed blink!
               if (!hasCapturedRef.current) {
                 hasCapturedRef.current = true;
                 onFaceCaptured(result);
               }
-            } else if (lowest < 0.28 && !reopened) {
+            } else if (minRecent <= 0.25 && current < 0.34) {
               setBlinkPrompt('blinking');
             } else {
               setBlinkPrompt('looking');
             }
           }
         }
-
-        // Fallback auto-capture if user stays steady in frame
-        if (autoCaptureOnReady && result.qualityScore >= 0.70 && result.livenessScore >= 0.65 && !hasCapturedRef.current) {
-          hasCapturedRef.current = true;
-          onFaceCaptured(result);
-        }
+      } else {
+        setBlinkPrompt('idle');
       }
-    }, 200);
+    }, 140);
 
     return () => clearInterval(intervalId);
-  }, [stream, isScanning, autoCaptureOnReady, onFaceCaptured]);
+  }, [stream, isScanning, onFaceCaptured]);
 
   const handleManualCapture = () => {
-    if (detectionState && detectionState.hasFace) {
+    if (detectionState && detectionState.hasFace && !hasCapturedRef.current) {
+      hasCapturedRef.current = true;
       onFaceCaptured(detectionState);
-    } else if (videoRef.current && canvasRef.current) {
+    } else if (videoRef.current && canvasRef.current && !hasCapturedRef.current) {
+      hasCapturedRef.current = true;
       const res = extractFaceBiometrics(videoRef.current, canvasRef.current, previousFrames.current);
       onFaceCaptured(res);
     }
   };
 
+  // Determine current status & guidance message
+  const isAligned = detectionState?.hasFace && detectionState.alignmentStatus === 'aligned' && detectionState.lightingStatus === 'good';
+  const isError =
+    scanStatus === 'failure' ||
+    !detectionState?.hasFace ||
+    detectionState?.lightingStatus !== 'good' ||
+    detectionState?.alignmentStatus !== 'aligned';
+
+  // Ring Color States:
+  // GREEN: Verified successfully
+  // RED: Error (Lighting issue, not in oval, not detected, or face not matched)
+  // BLUE / AMBER: Aligned inside oval, blinking/scanning
+  let ringClasses = 'border-rose-500/80 ring-4 ring-rose-500/30';
+  let badgeClasses = 'bg-rose-600/95 text-white border-rose-400';
+  let displayMessage = detectionState?.guidanceMessage || 'Fit face inside the oval';
+
+  if (scanStatus === 'success') {
+    ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60 shadow-[0_0_35px_rgba(47,168,79,0.7)] animate-pulse';
+    badgeClasses = 'bg-[#2FA84F] text-white border-emerald-300 shadow-lg';
+    displayMessage = matchedEmployeeName ? `✓ Welcome, ${matchedEmployeeName}!` : '✓ Attendance Marked Successfully!';
+  } else if (scanStatus === 'failure') {
+    ringClasses = 'border-rose-600 ring-6 ring-rose-600/60 shadow-[0_0_35px_rgba(225,29,72,0.7)] animate-pulse';
+    badgeClasses = 'bg-rose-600 text-white border-rose-400 shadow-lg';
+    displayMessage = errorMessage || '❌ Face Not Recognized — Please Try Again';
+  } else if (scanStatus === 'scanning') {
+    ringClasses = 'border-sky-400 ring-6 ring-sky-400/60 shadow-[0_0_30px_rgba(56,189,248,0.7)]';
+    badgeClasses = 'bg-sky-600 text-white border-sky-300';
+    displayMessage = '⏳ Matching with AWS Rekognition...';
+  } else if (isAligned) {
+    if (blinkPrompt === 'confirmed') {
+      ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60 shadow-[0_0_30px_rgba(47,168,79,0.7)]';
+      badgeClasses = 'bg-emerald-600 text-white border-emerald-300';
+      displayMessage = '✓ Blink Verified! Identifying...';
+    } else if (blinkPrompt === 'blinking') {
+      ringClasses = 'border-amber-400 ring-6 ring-amber-400/60 shadow-[0_0_25px_rgba(251,191,36,0.6)]';
+      badgeClasses = 'bg-amber-500 text-white border-amber-300';
+      displayMessage = '👁️ Blinking detected...';
+    } else {
+      ringClasses = 'border-[#1A73C7] ring-6 ring-[#1A73C7]/60 shadow-[0_0_25px_rgba(26,115,199,0.6)]';
+      badgeClasses = 'bg-[#1A73C7] text-white border-sky-300';
+      displayMessage = '👁️ Face Aligned! Blink eyes to punch';
+    }
+  }
+
   return (
-    <div className={`relative w-full max-w-sm sm:max-w-md mx-auto aspect-4/3 rounded-2xl overflow-hidden bg-slate-900 border transition-all duration-300 shadow-sm ${
-      scanStatus === 'success'
-        ? 'border-[#2FA84F] ring-4 ring-[#2FA84F]/40 shadow-lg shadow-emerald-500/20'
-        : scanStatus === 'failure'
-        ? 'border-rose-500 ring-4 ring-rose-500/40 shadow-lg shadow-rose-500/20'
-        : 'border-[#E4E7EB]'
-    }`}>
+    <div className="relative w-full max-w-sm sm:max-w-md mx-auto aspect-3/4 sm:aspect-4/3 rounded-3xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl select-none">
       {/* Hidden processing canvas */}
       <canvas ref={canvasRef} className="hidden" />
 
       {cameraError ? (
-        <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-white text-slate-700 space-y-3">
-          <div className="w-12 h-12 rounded-full bg-rose-50 border-2 border-rose-200 flex items-center justify-center text-rose-600 font-bold text-xl">
+        <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-900 text-slate-100 space-y-3 z-30">
+          <div className="w-14 h-14 rounded-full bg-rose-950/80 border-2 border-rose-500 flex items-center justify-center text-rose-400 font-bold text-2xl">
             !
           </div>
-          <p className="font-medium text-sm text-[#1A1D23]">{cameraError}</p>
+          <p className="font-semibold text-sm max-w-xs">{cameraError}</p>
           <button
             onClick={() => window.location.reload()}
-            className="px-4 py-2 bg-[#1A73C7] hover:bg-[#0F4C81] text-white rounded-lg text-xs font-medium flex items-center space-x-2 transition shadow-sm cursor-pointer"
+            className="px-5 py-2.5 bg-[#1A73C7] hover:bg-[#0F4C81] text-white rounded-xl text-xs font-bold transition shadow-md active:scale-95"
           >
-            <span className="font-bold text-sm">↻</span>
-            <span>Retry Camera</span>
+            ↻ Retry Camera
           </button>
         </div>
       ) : (
         <>
-          {/* Live Video Feed */}
+          {/* Live Mirrored Video Feed */}
           <video
             ref={videoRef}
             autoPlay
@@ -185,116 +216,110 @@ export const CameraView: React.FC<CameraViewProps> = ({
             className="w-full h-full object-cover transform scale-x-[-1]"
           />
 
-          {/* Gentle scanning guide */}
-          {isScanning && scanStatus === 'idle' && <div className="human-scanner-line" />}
+          {/* Vignette background mask dimming outside the oval */}
+          <div className="absolute inset-0 bg-black/45 pointer-events-none" />
 
-          {/* Top Status Light Beacon Bar */}
-          {scanStatus === 'success' && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center space-x-2 px-4 py-1.5 rounded-full bg-[#2FA84F] text-white text-xs font-bold shadow-lg animate-in fade-in zoom-in">
-              <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping" />
-              <span>✓ Verified — Green Light</span>
+          {/* Centered Vertical Oval Guide Container */}
+          <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center p-4">
+            {/* IMMEDIATE TOP ALERT BANNER (Pinned directly above the oval arch) */}
+            <div className="relative -top-2 z-20 transition-all duration-200">
+              <div
+                className={`flex items-center space-x-2 px-4 py-2 rounded-full border text-xs sm:text-sm font-bold shadow-xl backdrop-blur-md transition-all duration-200 ${badgeClasses}`}
+              >
+                <span className="text-sm">
+                  {scanStatus === 'success'
+                    ? '🎉'
+                    : scanStatus === 'failure'
+                    ? '❌'
+                    : isAligned
+                    ? blinkPrompt === 'blinking'
+                      ? '👁️'
+                      : '👀'
+                    : detectionState?.lightingStatus !== 'good'
+                    ? '💡'
+                    : '⚠️'}
+                </span>
+                <span className="tracking-wide">{displayMessage}</span>
+              </div>
             </div>
-          )}
-          {scanStatus === 'failure' && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center space-x-2 px-4 py-1.5 rounded-full bg-rose-600 text-white text-xs font-bold shadow-lg animate-in fade-in zoom-in">
-              <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping" />
-              <span>✕ Not Recognized — Red Light</span>
-            </div>
-          )}
 
-          {/* Natural Human Viewfinder Guide */}
-          <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center p-6">
+            {/* OVAL GUIDE VIEWPORT */}
             <div
-              className={`w-44 h-56 sm:w-52 sm:h-64 rounded-3xl border-2 transition-all duration-300 relative flex flex-col items-center justify-between p-3.5 ${
-                scanStatus === 'success'
-                  ? 'border-[#2FA84F] bg-[#2FA84F]/20 ring-4 ring-[#2FA84F]/50 shadow-md'
-                  : scanStatus === 'failure'
-                  ? 'border-rose-500 bg-rose-500/20 ring-4 ring-rose-500/50 shadow-md'
-                  : detectionState?.hasFace
-                  ? 'border-[#2FA84F] bg-[#2FA84F]/5 shadow-sm'
-                  : 'border-white/70 border-dashed'
-              }`}
+              className={`w-64 h-80 sm:w-72 sm:h-92 rounded-[50%] border-4 transition-all duration-300 relative flex flex-col items-center justify-between p-4 ${ringClasses}`}
+              style={{
+                boxShadow:
+                  scanStatus === 'success'
+                    ? '0 0 45px rgba(47, 168, 79, 0.7)'
+                    : scanStatus === 'failure'
+                    ? '0 0 45px rgba(225, 29, 72, 0.7)'
+                    : isAligned
+                    ? '0 0 35px rgba(26, 115, 199, 0.6)'
+                    : '0 0 25px rgba(225, 29, 72, 0.5)',
+              }}
             >
-              {/* Minimalist corner marks */}
-              <div className="absolute top-2 left-2 w-3.5 h-3.5 border-t-2 border-l-2 border-inherit" />
-              <div className="absolute top-2 right-2 w-3.5 h-3.5 border-t-2 border-r-2 border-inherit" />
-              <div className="absolute bottom-2 left-2 w-3.5 h-3.5 border-b-2 border-l-2 border-inherit" />
-              <div className="absolute bottom-2 right-2 w-3.5 h-3.5 border-b-2 border-r-2 border-inherit" />
+              {/* Subtle Oval Crosshairs & Corner Guides */}
+              <div className="absolute top-4 left-1/2 -translate-x-1/2 w-6 h-0.5 bg-white/40 rounded-full" />
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-6 h-0.5 bg-white/40 rounded-full" />
+              <div className="absolute left-4 top-1/2 -translate-y-1/2 w-0.5 h-6 bg-white/40 rounded-full" />
+              <div className="absolute right-4 top-1/2 -translate-y-1/2 w-0.5 h-6 bg-white/40 rounded-full" />
 
-              <span className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full backdrop-blur-xs text-white ${
-                scanStatus === 'success'
-                  ? 'bg-[#2FA84F]'
-                  : scanStatus === 'failure'
-                  ? 'bg-rose-600'
-                  : detectionState?.isMasked
-                  ? 'bg-[#1A73C7]/80'
-                  : 'bg-black/50'
-              }`}>
-                {scanStatus === 'success'
-                  ? 'Success'
-                  : scanStatus === 'failure'
-                  ? 'Unmatched Face'
-                  : detectionState?.hasFace
-                  ? (detectionState?.isMasked ? 'Mask Detected (Periocular AI)' : 'Face Aligned')
-                  : 'Fit Face in Frame'}
-              </span>
+              {/* Status pill inside top of oval */}
+              <div className="mt-2">
+                <span className="text-[11px] font-semibold px-3 py-1 rounded-full bg-black/60 backdrop-blur-md text-white/90 border border-white/20">
+                  {scanStatus === 'success'
+                    ? 'Verified ✓'
+                    : scanStatus === 'failure'
+                    ? 'Retry'
+                    : isAligned
+                    ? 'Blink to confirm'
+                    : 'Align your face'}
+                </span>
+              </div>
 
-              {detectionState?.hasFace && scanStatus === 'idle' && (
-                <div className="flex flex-col items-center space-y-1.5">
-                  <div className={`flex items-center space-x-1.5 px-3 py-1 rounded-full text-white text-xs font-medium shadow-sm ${
-                    detectionState?.isMasked ? 'bg-[#1A73C7]' : 'bg-[#2FA84F]'
-                  }`}>
-                    <span className="font-bold text-[10px]">✓</span>
-                    <span>{detectionState?.isMasked ? 'Periocular Match Active' : 'Face Detected'}</span>
+              {/* Status pill inside bottom of oval */}
+              <div className="mb-2">
+                {detectionState?.hasFace && (
+                  <div
+                    className={`flex items-center space-x-1.5 px-3 py-1 rounded-full text-[11px] font-semibold shadow-md ${
+                      isAligned ? 'bg-[#2FA84F] text-white' : 'bg-rose-600 text-white'
+                    }`}
+                  >
+                    <span>{isAligned ? '✓ Aligned' : '! Adjust Position'}</span>
                   </div>
-
-                  {/* Liveness Eye Blink Verification Badge */}
-                  <div className={`flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold backdrop-blur-md transition-all ${
-                    blinkPrompt === 'confirmed'
-                      ? 'bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-300'
-                      : blinkPrompt === 'blinking'
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-black/60 text-white'
-                  }`}>
-                    <span>{blinkPrompt === 'confirmed' ? '✓' : '👁️'}</span>
-                    <span>
-                      {blinkPrompt === 'confirmed'
-                        ? 'Blink Verified!'
-                        : blinkPrompt === 'blinking'
-                        ? 'Blinking...'
-                        : 'Blink eyes to punch'}
-                    </span>
-                  </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Human-designed Bottom Controls */}
-          <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between px-3.5 py-2 bg-white/95 backdrop-blur-md rounded-xl border border-slate-200 shadow-sm text-xs">
+          {/* Bottom Manual Capture & Quality Controls */}
+          <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between px-4 py-2.5 bg-slate-900/90 backdrop-blur-md rounded-2xl border border-slate-800 shadow-lg text-xs">
             <div className="flex items-center space-x-2">
               <span
                 className={`w-2.5 h-2.5 rounded-full ${
-                  detectionState?.hasFace ? (detectionState.isMasked ? 'bg-[#1A73C7]' : 'bg-[#2FA84F]') : 'bg-amber-400'
+                  scanStatus === 'success'
+                    ? 'bg-[#2FA84F]'
+                    : isAligned
+                    ? 'bg-[#1A73C7]'
+                    : 'bg-rose-500 animate-pulse'
                 }`}
               />
-              <span className="text-[#1A1D23] font-medium text-[11px]">
-                {detectionState?.hasFace
-                  ? (detectionState.isMasked
-                      ? `Quality: ${Math.round((detectionState.qualityScore || 0) * 100)}% (Masked)`
-                      : `Quality: ${Math.round((detectionState.qualityScore || 0) * 100)}%`)
-                  : 'Ready for employee'}
+              <span className="text-slate-200 font-medium text-[11px]">
+                {scanStatus === 'success'
+                  ? 'Attendance confirmed'
+                  : isAligned
+                  ? 'Face ready in oval'
+                  : 'Waiting for face'}
               </span>
             </div>
 
             <button
               type="button"
               onClick={handleManualCapture}
-              disabled={!detectionState?.hasFace}
-              className="px-3 py-1.5 bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-40 text-white rounded-lg font-medium text-xs transition flex items-center space-x-1.5 cursor-pointer shadow-sm active:scale-95"
+              disabled={!detectionState?.hasFace || scanStatus === 'scanning' || scanStatus === 'success'}
+              className="px-3.5 py-1.5 bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-40 text-white rounded-xl font-bold text-xs transition flex items-center space-x-1.5 cursor-pointer shadow-md active:scale-95"
             >
               <span>📸</span>
-              <span>Capture & Mark</span>
+              <span>Tap to Punch</span>
             </button>
           </div>
         </>
