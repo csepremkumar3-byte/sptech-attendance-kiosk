@@ -1,27 +1,61 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import confetti from 'canvas-confetti';
-import { CheckCircle2, Clock, AlertCircle, UserCheck } from 'lucide-react';
+import { CheckCircle2, Clock, AlertCircle, UserCheck, Camera, LogOut, Lock, User } from 'lucide-react';
 import { CameraView } from '../camera/CameraView';
 import { FaceDetectionResult } from '../face-ai/faceEngine';
 import { apiRequest } from '../services/api';
 import { syncOfflinePunchesWithServer, getPendingOfflinePunches } from '../pwa/offlineDb';
 
-const CONFIRMATION_DISPLAY_SECONDS = 5; // Give the worker clear time to read confirmation and step away
-const NEXT_PERSON_SETTLE_MS = 1400; // Brief breathing room before scanner starts capturing the next person
+const CONFIRMATION_DISPLAY_SECONDS = 5;
+const NEXT_PERSON_SETTLE_MS = 1400;
+
+const getTodayIst = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+
+const createInitialHrForm = () => ({
+  name: '',
+  surname: '',
+  date_of_joining: getTodayIst(),
+  dob: '',
+  phone: '',
+  email: '',
+  govt_id_no: '',
+  blood_group: '',
+  address: '',
+  bank_name: '',
+  bank_acc_no: '',
+  bank_acc_holder: '',
+  bank_ifsc: '',
+  emergency_name: '',
+  emergency_relationship: '',
+  emergency_phone: '',
+  emergency_address: '',
+  education_details: '',
+  previous_experience: '',
+  face_image: '',
+});
 
 export const KioskPage: React.FC = () => {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [kiosks, setKiosks] = useState<any[]>([]);
   const [selectedKioskId, setSelectedKioskId] = useState<number | null>(null);
 
-  // Kiosk Operating Mode
-  const [activeMode, setActiveMode] = useState<'face' | 'manual'>('face');
+  // Kiosk Operating Mode: Face Scan OR HR Registration (No worker manual attendance on Kiosk)
+  const [activeMode, setActiveMode] = useState<'face' | 'hr'>('face');
 
-  // Manual fallback state
-  const [manualCode, setManualCode] = useState('');
-  const [manualPassword, setManualPassword] = useState('');
-  const [manualLoading, setManualLoading] = useState(false);
-  const [manualError, setManualError] = useState<string | null>(null);
+  // HR Login & Registration State (Strictly isolated in memory, zero Job/Payroll access)
+  const [hrToken, setHrToken] = useState<string | null>(null);
+  const [hrUser, setHrUser] = useState<{ name: string; username: string } | null>(null);
+  const [hrUsername, setHrUsername] = useState('');
+  const [hrPassword, setHrPassword] = useState('');
+  const [hrLoginLoading, setHrLoginLoading] = useState(false);
+  const [hrLoginError, setHrLoginError] = useState<string | null>(null);
+
+  const [hrForm, setHrForm] = useState(createInitialHrForm);
+  const [hrCameraOpen, setHrCameraOpen] = useState(false);
+  const [hrSubmitLoading, setHrSubmitLoading] = useState(false);
+  const [hrSubmitError, setHrSubmitError] = useState<string | null>(null);
+  const [hrSubmitSuccess, setHrSubmitSuccess] = useState<string | null>(null);
 
   // Face scanning & post-punch spacing state
   const [isAnalyzingFace, setIsAnalyzingFace] = useState(false);
@@ -146,7 +180,6 @@ export const KioskPage: React.FC = () => {
     setPunchResult(null);
     setMatchedWorkerName(null);
     setFaceError(null);
-    setManualError(null);
     setScanStatus('idle');
 
     if (immediate) {
@@ -155,7 +188,6 @@ export const KioskPage: React.FC = () => {
       return;
     }
 
-    // Brief breathing room so departing worker steps away before camera captures the next person
     setIsSettlingForNext(true);
     settleTimeoutRef.current = setTimeout(() => {
       setIsSettlingForNext(false);
@@ -230,7 +262,6 @@ export const KioskPage: React.FC = () => {
             hours_worked: res.attendance?.hours_worked ?? res.summary?.hours_worked,
             ot_hours: res.attendance?.ot_hours ?? res.summary?.ot_hours,
             required_hours: res.summary?.required_hours ?? 8,
-            isManual: false,
             alreadyPunched: Boolean(res.alreadyPunched),
             message: res.message,
             lastPunchTime: res.lastPunchTime,
@@ -262,84 +293,111 @@ export const KioskPage: React.FC = () => {
     }
   }, [isAnalyzingFace, punchResult, isSettlingForNext, isOnline, selectedKioskId, startConfirmationTimer]);
 
-  // Manual ID & Password Punch
-  const handleManualPunch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const targetCode = manualCode.trim().toUpperCase();
-    if (!targetCode) {
-      setManualError('Please enter your Employee ID.');
+  // HR Officer Sign In (Single HR Account for Employee Registration Only)
+  const handleHrLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hrUsername.trim() || !hrPassword.trim()) {
+      setHrLoginError('Please enter HR username and password.');
       return;
     }
-
-    if (!manualPassword.trim()) {
-      setManualError('Please enter your password.');
-      return;
-    }
-
-    setManualLoading(true);
-    setManualError(null);
-
+    setHrLoginLoading(true);
+    setHrLoginError(null);
     try {
-      if (isOnline) {
-        const punchRes = await apiRequest('/attendance/punch', {
-          method: 'POST',
-          body: JSON.stringify({
-            employee_code: targetCode,
-            password: manualPassword.trim(),
-            kiosk_id: selectedKioskId,
-            is_manual_fallback: true,
-          }),
-        });
-
-        if (punchRes.alreadyPunched) {
-          setScanStatus('cooldown');
-        } else {
-          setScanStatus('success');
-          confetti({
-            particleCount: 40,
-            spread: 50,
-            origin: { y: 0.6 },
-            colors: ['#2FA84F', '#1A73C7', '#0F4C81']
-          });
-        }
-
-        setPunchResult({
-          employee: punchRes.employee,
-          punchName: punchRes.punchName || 'Attendance Recorded',
-          direction: punchRes.direction || null,
-          punchCount: punchRes.punchCount || null,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          daily_status: punchRes.attendance?.daily_status || 'PRESENT',
-          hours_worked: punchRes.attendance?.hours_worked ?? punchRes.summary?.hours_worked,
-          ot_hours: punchRes.attendance?.ot_hours ?? punchRes.summary?.ot_hours,
-          required_hours: punchRes.summary?.required_hours ?? 8,
-          isManual: true,
-          alreadyPunched: Boolean(punchRes.alreadyPunched),
-          message: punchRes.message,
-          lastPunchTime: punchRes.lastPunchTime,
-          remainingSeconds: punchRes.remainingSeconds,
-        });
-
-        setManualCode('');
-        setManualPassword('');
-        startConfirmationTimer(CONFIRMATION_DISPLAY_SECONDS);
+      const res = await apiRequest('/auth/hr/login', {
+        method: 'POST',
+        body: JSON.stringify({ username: hrUsername.trim(), password: hrPassword }),
+      });
+      if (res.success && res.token) {
+        setHrToken(res.token);
+        setHrUser(res.user);
+        setHrUsername('');
+        setHrPassword('');
+        setHrSubmitSuccess(null);
+        setHrSubmitError(null);
       } else {
-        setManualError('No internet connection. Please connect to the network to continue.');
+        setHrLoginError('Invalid HR credentials.');
       }
     } catch (err: any) {
-      setScanStatus('failure');
-      setManualError(err.message || 'Verification failed. Please check your Employee ID and password.');
-      resetTimeoutRef.current = setTimeout(() => {
-        setScanStatus('idle');
-      }, 3000);
+      setHrLoginError(err.message || 'Sign in failed. Please check credentials.');
     } finally {
-      setManualLoading(false);
+      setHrLoginLoading(false);
+    }
+  };
+
+  const handleHrSignOut = () => {
+    setHrToken(null);
+    setHrUser(null);
+    setHrCameraOpen(false);
+    setHrForm(createInitialHrForm());
+    setHrSubmitError(null);
+    setHrSubmitSuccess(null);
+    setActiveMode('face');
+  };
+
+  // HR Employee Onboarding Submit (Only Name & Date of Joining validated; ZERO Job/Payroll fields)
+  const handleHrRegisterEmployee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hrForm.name.trim()) {
+      setHrSubmitError('Employee Name is required.');
+      return;
+    }
+    if (!hrForm.date_of_joining.trim()) {
+      setHrSubmitError('Date of Joining is required.');
+      return;
+    }
+
+    setHrSubmitLoading(true);
+    setHrSubmitError(null);
+    setHrSubmitSuccess(null);
+
+    try {
+      const res = await fetch('/api/hr/employees', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${hrToken}`,
+        },
+        body: JSON.stringify({
+          name: hrForm.name.trim(),
+          surname: hrForm.surname.trim() || undefined,
+          date_of_joining: hrForm.date_of_joining,
+          dob: hrForm.dob || undefined,
+          phone: hrForm.phone.trim() || undefined,
+          email: hrForm.email.trim() || undefined,
+          govt_id_no: hrForm.govt_id_no.trim() || undefined,
+          blood_group: hrForm.blood_group || undefined,
+          address: hrForm.address.trim() || undefined,
+          bank_name: hrForm.bank_name.trim() || undefined,
+          bank_acc_no: hrForm.bank_acc_no.trim() || undefined,
+          bank_acc_holder: hrForm.bank_acc_holder.trim() || undefined,
+          bank_ifsc: hrForm.bank_ifsc.trim() || undefined,
+          emergency_name: hrForm.emergency_name.trim() || undefined,
+          emergency_relationship: hrForm.emergency_relationship.trim() || undefined,
+          emergency_phone: hrForm.emergency_phone.trim() || undefined,
+          emergency_address: hrForm.emergency_address.trim() || undefined,
+          education_details: hrForm.education_details.trim() || undefined,
+          previous_experience: hrForm.previous_experience.trim() || undefined,
+          image: hrForm.face_image || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || 'Registration failed');
+      }
+
+      setHrSubmitSuccess(`${data.employee?.name || hrForm.name} registered successfully.`);
+      setHrForm(createInitialHrForm());
+      setHrCameraOpen(false);
+    } catch (err: any) {
+      setHrSubmitError(err.message || 'Unable to save registration.');
+    } finally {
+      setHrSubmitLoading(false);
     }
   };
 
   return (
     <div className="min-h-screen bg-[#F7F8FA] text-[#1A1D23] flex flex-col justify-between selection:bg-[#1A73C7] selection:text-white">
-      {/* Clean Minimal Header (No Admin Login button on Kiosk) */}
+      {/* Clean Minimal Header */}
       <header className="bg-white border-b border-[#E4E7EB] px-4 sm:px-6 py-3 shadow-2xs sticky top-0 z-30">
         <div className="w-full max-w-5xl mx-auto flex items-center justify-between">
           <div className="flex items-center space-x-2.5">
@@ -386,16 +444,15 @@ export const KioskPage: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Centered Uncluttered Kiosk Viewport */}
-      <main className="flex-1 w-full max-w-2xl mx-auto p-4 sm:p-6 flex flex-col justify-center">
-        {/* Full Post-Punch Confirmation Card (Clear space & time for worker to read what happened) */}
+      {/* Main Viewport */}
+      <main className="flex-1 w-full max-w-3xl mx-auto p-4 sm:p-6 flex flex-col justify-center">
+        {/* Post-Punch Confirmation Card */}
         {punchResult ? (
           <div
             role="status"
             aria-live="polite"
             className="w-full max-w-md mx-auto bg-white border border-[#E4E7EB] rounded-3xl p-6 sm:p-7 shadow-md text-center space-y-5 animate-in fade-in zoom-in-95 duration-200"
           >
-            {/* Photo / Icon */}
             <div className="flex flex-col items-center space-y-3">
               {punchResult.employee?.profile_photo ? (
                 <div className="relative">
@@ -446,7 +503,6 @@ export const KioskPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Clean Formal Details Card */}
             {punchResult.alreadyPunched ? (
               <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-1.5">
                 <p className="font-bold text-sm">Your attendance is already recorded.</p>
@@ -489,7 +545,6 @@ export const KioskPage: React.FC = () => {
               </div>
             )}
 
-            {/* Clear Breathing-Room Countdown for Next Person */}
             <div className="space-y-2 pt-1">
               <div className="flex justify-between text-[11px] text-slate-500 font-medium">
                 <span>Next person ready in</span>
@@ -515,13 +570,14 @@ export const KioskPage: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Simple Mode Switch */}
+            {/* Clean Mode Tabs: Face Scan | HR Register */}
             <div className="max-w-md mx-auto w-full flex bg-[#F1F3F5] p-1 rounded-2xl border border-[#E4E7EB]">
               <button
                 type="button"
                 onClick={() => {
                   setActiveMode('face');
-                  setManualError(null);
+                  setHrLoginError(null);
+                  setHrCameraOpen(false);
                 }}
                 className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                   activeMode === 'face'
@@ -534,16 +590,16 @@ export const KioskPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setActiveMode('manual');
+                  setActiveMode('hr');
                   setFaceError(null);
                 }}
                 className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                  activeMode === 'manual'
+                  activeMode === 'hr'
                     ? 'bg-white text-[#1A73C7] shadow-xs'
                     : 'text-slate-600 hover:text-[#1A1D23]'
                 }`}
               >
-                Manual ID
+                HR Register
               </button>
             </div>
 
@@ -577,7 +633,7 @@ export const KioskPage: React.FC = () => {
                 {faceError && (
                   <div
                     role="alert"
-                    className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center space-x-2 animate-in fade-in"
+                    className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center space-x-2"
                   >
                     <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
                     <span>{faceError}</span>
@@ -586,76 +642,429 @@ export const KioskPage: React.FC = () => {
               </div>
             )}
 
-            {/* Mode 2: Clean Manual ID & Password */}
-            {activeMode === 'manual' && (
-              <div className="max-w-md mx-auto w-full bg-white border border-[#E4E7EB] rounded-3xl p-6 shadow-sm space-y-4">
-                <div className="border-b border-[#E4E7EB] pb-3 text-left">
-                  <h2 className="text-sm font-bold text-[#1A1D23]">Manual Attendance</h2>
-                  <p className="text-xs text-slate-500">
-                    Enter your Employee ID and password to record attendance.
-                  </p>
+            {/* Mode 2: HR Officer Login & Employee Registration (Strictly NO Job & Payroll Fields) */}
+            {activeMode === 'hr' && (
+              !hrToken ? (
+                <div className="max-w-md mx-auto w-full bg-white border border-[#E4E7EB] rounded-3xl p-6 shadow-sm space-y-4">
+                  <div className="border-b border-[#E4E7EB] pb-3 text-left">
+                    <h2 className="text-sm font-bold text-[#1A1D23]">HR Registration Access</h2>
+                    <p className="text-xs text-slate-500">
+                      Sign in with HR credentials to register new employees.
+                    </p>
+                  </div>
+
+                  {hrLoginError && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2"
+                    >
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>{hrLoginError}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleHrLogin} className="space-y-3.5 text-xs">
+                    <div>
+                      <label htmlFor="hr-username" className="block text-slate-600 mb-1 font-semibold">
+                        Username
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="hr-username"
+                          type="text"
+                          autoComplete="username"
+                          required
+                          placeholder="Enter HR username"
+                          value={hrUsername}
+                          onChange={(e) => setHrUsername(e.target.value)}
+                          className="w-full bg-[#F7F8FA] border border-[#E4E7EB] focus:border-[#1A73C7] focus:bg-white rounded-xl pl-3.5 pr-9 py-2.5 text-[#1A1D23] font-medium outline-none transition"
+                        />
+                        <User className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="hr-password" className="block text-slate-600 mb-1 font-semibold">
+                        Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="hr-password"
+                          type="password"
+                          autoComplete="current-password"
+                          required
+                          placeholder="Enter HR password"
+                          value={hrPassword}
+                          onChange={(e) => setHrPassword(e.target.value)}
+                          className="w-full bg-[#F7F8FA] border border-[#E4E7EB] focus:border-[#1A73C7] focus:bg-white rounded-xl pl-3.5 pr-9 py-2.5 text-[#1A1D23] font-medium outline-none transition"
+                        />
+                        <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={hrLoginLoading || !hrUsername.trim() || !hrPassword.trim()}
+                      className="w-full py-3 bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-40 text-white font-semibold text-xs rounded-xl transition flex items-center justify-center cursor-pointer shadow-xs active:scale-95"
+                    >
+                      {hrLoginLoading ? (
+                        <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin inline-block" />
+                      ) : (
+                        <span>Sign In</span>
+                      )}
+                    </button>
+                  </form>
                 </div>
-
-                {manualError && (
-                  <div
-                    role="alert"
-                    className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2"
-                  >
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span>{manualError}</span>
-                  </div>
-                )}
-
-                <form onSubmit={handleManualPunch} className="space-y-3.5">
-                  <div>
-                    <label
-                      htmlFor="manual-emp-code"
-                      className="text-[11px] font-semibold text-slate-600 block mb-1"
+              ) : (
+                <div className="w-full bg-white border border-[#E4E7EB] rounded-3xl p-5 sm:p-6 shadow-sm space-y-5">
+                  <div className="flex items-center justify-between border-b border-[#E4E7EB] pb-3">
+                    <div>
+                      <h2 className="text-sm font-bold text-[#1A1D23]">Employee Registration</h2>
+                      <p className="text-[11px] text-slate-500">
+                        Signed in as {hrUser?.name || 'HR Officer'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleHrSignOut}
+                      className="px-3 py-1.5 rounded-xl bg-[#F7F8FA] hover:bg-slate-200 border border-[#E4E7EB] text-slate-700 text-xs font-semibold inline-flex items-center space-x-1.5 cursor-pointer"
                     >
-                      Employee ID
-                    </label>
-                    <input
-                      id="manual-emp-code"
-                      type="text"
-                      autoComplete="username"
-                      placeholder="e.g. EMP001"
-                      value={manualCode}
-                      onChange={(e) => setManualCode(e.target.value.toUpperCase())}
-                      className="w-full bg-[#F7F8FA] border border-[#E4E7EB] focus:border-[#1A73C7] focus:bg-white rounded-xl px-3.5 py-2.5 text-xs font-mono font-bold uppercase tracking-wider text-[#1A1D23] outline-none transition"
-                    />
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Sign Out</span>
+                    </button>
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="manual-emp-password"
-                      className="text-[11px] font-semibold text-slate-600 block mb-1"
+                  {hrSubmitSuccess && (
+                    <div
+                      role="status"
+                      className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center space-x-2"
                     >
-                      Password
-                    </label>
-                    <input
-                      id="manual-emp-password"
-                      type="password"
-                      autoComplete="current-password"
-                      placeholder="Enter password"
-                      value={manualPassword}
-                      onChange={(e) => setManualPassword(e.target.value)}
-                      className="w-full bg-[#F7F8FA] border border-[#E4E7EB] focus:border-[#1A73C7] focus:bg-white rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#1A1D23] outline-none transition"
-                    />
-                  </div>
+                      <CheckCircle2 className="w-4 h-4 text-[#2FA84F] shrink-0" />
+                      <span>{hrSubmitSuccess}</span>
+                    </div>
+                  )}
 
-                  <button
-                    type="submit"
-                    disabled={manualLoading || !manualCode.trim() || !manualPassword.trim()}
-                    className="w-full py-3 bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-40 text-white font-semibold text-xs rounded-xl transition flex items-center justify-center cursor-pointer shadow-xs active:scale-95"
-                  >
-                    {manualLoading ? (
-                      <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin inline-block" />
-                    ) : (
-                      <span>Record Attendance</span>
-                    )}
-                  </button>
-                </form>
-              </div>
+                  {hrSubmitError && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2"
+                    >
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>{hrSubmitError}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleHrRegisterEmployee} className="space-y-5 text-xs">
+                    {/* 1. Personal Details (ONLY Name and Date of Joining validated) */}
+                    <div className="space-y-3">
+                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
+                        1. Personal Details
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Full Name *</label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="Enter employee name"
+                            value={hrForm.name}
+                            onChange={(e) => setHrForm({ ...hrForm, name: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Date of Joining *</label>
+                          <input
+                            type="date"
+                            required
+                            value={hrForm.date_of_joining}
+                            onChange={(e) => setHrForm({ ...hrForm, date_of_joining: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Surname</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.surname}
+                            onChange={(e) => setHrForm({ ...hrForm, surname: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Date of Birth</label>
+                          <input
+                            type="date"
+                            value={hrForm.dob}
+                            onChange={(e) => setHrForm({ ...hrForm, dob: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Phone</label>
+                          <input
+                            type="tel"
+                            placeholder="Optional"
+                            value={hrForm.phone}
+                            onChange={(e) => setHrForm({ ...hrForm, phone: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Email</label>
+                          <input
+                            type="email"
+                            placeholder="Optional"
+                            value={hrForm.email}
+                            onChange={(e) => setHrForm({ ...hrForm, email: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Blood Group</label>
+                          <select
+                            value={hrForm.blood_group}
+                            onChange={(e) => setHrForm({ ...hrForm, blood_group: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          >
+                            <option value="">Select</option>
+                            {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map((bg) => (
+                              <option key={bg} value={bg}>{bg}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Govt ID No (Aadhaar / PAN)</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.govt_id_no}
+                            onChange={(e) => setHrForm({ ...hrForm, govt_id_no: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Residential Address</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.address}
+                            onChange={(e) => setHrForm({ ...hrForm, address: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 2. Bank Account Details */}
+                    <div className="space-y-3 pt-3 border-t border-[#E4E7EB]">
+                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
+                        2. Bank Account Details
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Bank Name</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.bank_name}
+                            onChange={(e) => setHrForm({ ...hrForm, bank_name: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Account No</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.bank_acc_no}
+                            onChange={(e) => setHrForm({ ...hrForm, bank_acc_no: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 font-mono text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Account Holder</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.bank_acc_holder}
+                            onChange={(e) => setHrForm({ ...hrForm, bank_acc_holder: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">IFSC Code</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.bank_ifsc}
+                            onChange={(e) => setHrForm({ ...hrForm, bank_ifsc: e.target.value.toUpperCase() })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 font-mono uppercase text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 3. Emergency Contact */}
+                    <div className="space-y-3 pt-3 border-t border-[#E4E7EB]">
+                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
+                        3. Emergency Contact
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Contact Name</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.emergency_name}
+                            onChange={(e) => setHrForm({ ...hrForm, emergency_name: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Relationship</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.emergency_relationship}
+                            onChange={(e) => setHrForm({ ...hrForm, emergency_relationship: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Contact Phone</label>
+                          <input
+                            type="tel"
+                            placeholder="Optional"
+                            value={hrForm.emergency_phone}
+                            onChange={(e) => setHrForm({ ...hrForm, emergency_phone: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Contact Address</label>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            value={hrForm.emergency_address}
+                            onChange={(e) => setHrForm({ ...hrForm, emergency_address: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 4. Education & Background */}
+                    <div className="space-y-3 pt-3 border-t border-[#E4E7EB]">
+                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
+                        4. Education & Background
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Education Details</label>
+                          <textarea
+                            rows={2}
+                            placeholder="Optional"
+                            value={hrForm.education_details}
+                            onChange={(e) => setHrForm({ ...hrForm, education_details: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1 font-semibold">Previous Experience</label>
+                          <textarea
+                            rows={2}
+                            placeholder="Optional"
+                            value={hrForm.previous_experience}
+                            onChange={(e) => setHrForm({ ...hrForm, previous_experience: e.target.value })}
+                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 5. Face Registration (Required for Kiosk Attendance) */}
+                    <div className="space-y-3 pt-3 border-t border-[#E4E7EB]">
+                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
+                        5. Face Registration (For Kiosk Attendance)
+                      </span>
+
+                      {!hrCameraOpen && !hrForm.face_image ? (
+                        <div className="p-4 rounded-2xl border border-dashed border-[#1A73C7]/40 bg-sky-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <span className="text-slate-600">Capture employee face photo for kiosk attendance.</span>
+                          <button
+                            type="button"
+                            onClick={() => setHrCameraOpen(true)}
+                            className="px-4 py-2 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold inline-flex items-center space-x-1.5 cursor-pointer shadow-xs"
+                          >
+                            <Camera className="w-4 h-4" />
+                            <span>Capture Face</span>
+                          </button>
+                        </div>
+                      ) : hrCameraOpen ? (
+                        <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E4E7EB] space-y-3">
+                          <div className="flex justify-between items-center">
+                            <span className="font-semibold text-slate-700">Position face inside oval</span>
+                            <button
+                              type="button"
+                              onClick={() => setHrCameraOpen(false)}
+                              className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          <CameraView
+                            onFaceCaptured={(res: FaceDetectionResult) => {
+                              setHrForm((prev) => ({ ...prev, face_image: res.image || '' }));
+                              setHrCameraOpen(false);
+                            }}
+                            isScanning={true}
+                            autoCaptureOnReady={false}
+                          />
+                        </div>
+                      ) : (
+                        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
+                          <div className="flex items-center space-x-3">
+                            <img
+                              src={hrForm.face_image}
+                              alt="Captured face"
+                              className="w-12 h-12 rounded-xl object-cover border border-emerald-300"
+                            />
+                            <span className="font-semibold text-emerald-800">Face photo captured</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHrForm((prev) => ({ ...prev, face_image: '' }));
+                              setHrCameraOpen(true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-semibold hover:bg-emerald-100 cursor-pointer"
+                          >
+                            Retake
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-2 flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={hrSubmitLoading}
+                        className="px-6 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-50 text-white font-semibold shadow-xs cursor-pointer active:scale-95"
+                      >
+                        {hrSubmitLoading ? 'Registering...' : 'Register Employee'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )
             )}
           </div>
         )}

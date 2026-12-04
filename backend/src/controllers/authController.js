@@ -11,13 +11,13 @@ export async function adminLogin(req, res) {
     }
 
     const admin = await Admin.findOne({ where: { username } });
-    if (!admin) {
-      return res.status(401).json({ success: false, message: 'Invalid admin credentials' });
+    if (!admin || String(admin.role || 'ADMIN').toUpperCase() !== 'ADMIN') {
+      return res.status(401).json({ success: false, message: 'Invalid administrator credentials' });
     }
 
     const isMatch = await bcrypt.compare(password, admin.password_hash);
     if (!isMatch) {
-      return res.status(401).json({ success: false, message: 'Invalid admin credentials' });
+      return res.status(401).json({ success: false, message: 'Invalid administrator credentials' });
     }
 
     const token = generateToken({ id: admin.id, username: admin.username, role: 'admin' });
@@ -44,6 +44,50 @@ export async function adminLogin(req, res) {
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: 'Server error during login', error: err.message });
+  }
+}
+
+export async function hrLogin(req, res) {
+  try {
+    const { username, password } = req.body;
+    if (!username || !password) {
+      return res.status(400).json({ success: false, message: 'Username and password are required' });
+    }
+
+    const hrUser = await Admin.findOne({ where: { username: username.trim() } });
+    if (!hrUser || String(hrUser.role || '').toUpperCase() !== 'HR') {
+      return res.status(401).json({ success: false, message: 'Invalid HR credentials' });
+    }
+
+    const isMatch = await bcrypt.compare(password, hrUser.password_hash);
+    if (!isMatch) {
+      return res.status(401).json({ success: false, message: 'Invalid HR credentials' });
+    }
+
+    const token = generateToken({ id: hrUser.id, username: hrUser.username, role: 'hr' });
+
+    await logAudit({
+      admin_id: hrUser.id,
+      action: 'HR_LOGIN',
+      module: 'AUTH',
+      record_id: hrUser.id,
+      new_value: { username: hrUser.username },
+      req,
+    });
+
+    return res.json({
+      success: true,
+      message: 'HR sign-in successful',
+      token,
+      user: {
+        id: hrUser.id,
+        username: hrUser.username,
+        name: hrUser.name,
+        role: 'hr',
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Server error during HR login', error: err.message });
   }
 }
 

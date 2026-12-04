@@ -74,8 +74,28 @@ export async function getEmployeeByCode(req, res) {
   }
 }
 
+async function generateNextEmployeeCode() {
+  const all = await Employee.findAll({ attributes: ['employee_code'] });
+  let maxNum = 0;
+  for (const row of all) {
+    const m = String(row.employee_code || '').match(/(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  let candidateNum = maxNum + 1;
+  while (true) {
+    const code = `SP${String(candidateNum).padStart(3, '0')}`;
+    const exists = await Employee.findOne({ where: { employee_code: code } });
+    if (!exists) return code;
+    candidateNum++;
+  }
+}
+
 export async function createEmployee(req, res) {
   try {
+    const isHrUser = req.user?.role === 'hr';
     const {
       name,
       employee_code,
@@ -84,8 +104,8 @@ export async function createEmployee(req, res) {
       salary_per_hour,
       date_of_joining,
       status = 'ACTIVE',
-      department = 'Operations',
-      designation = 'Staff',
+      department,
+      designation,
       email,
       phone,
       epf_number,
@@ -106,50 +126,69 @@ export async function createEmployee(req, res) {
       previous_experience,
     } = req.body;
 
-    if (!name || !employee_code) {
-      return res.status(400).json({ success: false, message: 'Name and Employee Code are required' });
+    // Validate ONLY Name and Date of Joining; all other fields are optional
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ success: false, message: 'Employee Name is required.' });
+    }
+    if (!date_of_joining || !String(date_of_joining).trim()) {
+      return res.status(400).json({ success: false, message: 'Date of Joining is required.' });
     }
 
-    const existing = await Employee.findOne({ where: { employee_code } });
-    if (existing) {
-      return res.status(400).json({ success: false, message: 'Employee Code is already taken' });
+    // Strictly restrict Job & Payroll Assignment to Admin ONLY (never accepted from HR)
+    let resolvedCode = null;
+    if (!isHrUser && employee_code && String(employee_code).trim()) {
+      resolvedCode = String(employee_code).trim().toUpperCase();
+      const existing = await Employee.findOne({ where: { employee_code: resolvedCode } });
+      if (existing) {
+        return res.status(400).json({ success: false, message: 'Employee Code is already taken.' });
+      }
+    } else {
+      resolvedCode = await generateNextEmployeeCode();
     }
 
     const salt = await bcrypt.genSalt(10);
-    const password_hash = await bcrypt.hash(password || 'password123', salt);
+    const password_hash = await bcrypt.hash((!isHrUser && password) ? password : 'password123', salt);
+
+    const resolvedSalary = (!isHrUser && salary_per_hour !== undefined && salary_per_hour !== '' && salary_per_hour !== null)
+      ? Math.max(0, parseFloat(salary_per_hour) || 0)
+      : 0;
+    const resolvedShiftId = (!isHrUser && shift_id) ? parseInt(shift_id, 10) : null;
+    const resolvedDepartment = (!isHrUser && department && String(department).trim()) ? String(department).trim() : 'Pending Assignment';
+    const resolvedDesignation = (!isHrUser && designation && String(designation).trim()) ? String(designation).trim() : 'Pending Assignment';
+    const resolvedEpf = (!isHrUser && epf_number && String(epf_number).trim()) ? String(epf_number).trim() : null;
 
     const employee = await Employee.create({
-      name,
-      employee_code,
+      name: String(name).trim(),
+      employee_code: resolvedCode,
       password_hash,
       face_id_ref: null,
-      shift_id: shift_id ? parseInt(shift_id) : null,
-      salary_per_hour: salary_per_hour ? parseFloat(salary_per_hour) : 150.0,
-      date_of_joining: date_of_joining || new Date().toISOString().split('T')[0],
-      status,
-      department,
-      designation,
-      email,
-      phone,
-      epf_number: epf_number || `TN/MAS/0048123/${employee_code}`,
-      surname,
-      dob,
-      address,
-      govt_id_no,
-      bank_name,
-      bank_acc_no,
-      bank_acc_holder,
-      bank_ifsc,
-      blood_group,
-      emergency_name,
-      emergency_phone,
-      emergency_address,
-      emergency_relationship,
-      education_details,
-      previous_experience,
+      shift_id: resolvedShiftId,
+      salary_per_hour: resolvedSalary,
+      date_of_joining: String(date_of_joining).trim(),
+      status: isHrUser ? 'ACTIVE' : (status || 'ACTIVE'),
+      department: resolvedDepartment,
+      designation: resolvedDesignation,
+      email: email || null,
+      phone: phone || null,
+      epf_number: resolvedEpf,
+      surname: surname || null,
+      dob: dob || null,
+      address: address || null,
+      govt_id_no: govt_id_no || null,
+      bank_name: bank_name || null,
+      bank_acc_no: bank_acc_no || null,
+      bank_acc_holder: bank_acc_holder || null,
+      bank_ifsc: bank_ifsc || null,
+      blood_group: blood_group || null,
+      emergency_name: emergency_name || null,
+      emergency_phone: emergency_phone || null,
+      emergency_address: emergency_address || null,
+      emergency_relationship: emergency_relationship || null,
+      education_details: education_details || null,
+      previous_experience: previous_experience || null,
     });
 
-    // If initial face photo provided, save photo and index in AWS Rekognition
+    // If initial face photo provided, save photo and index face profile
     if (req.body.image) {
       try {
         const { saveProfilePhoto } = await import('../services/photoStorageService.js');
@@ -167,35 +206,53 @@ export async function createEmployee(req, res) {
           employee.face_id_ref = rek.faceId;
         }
       } catch (e) {
-        console.warn('AWS Rekognition index warning during create:', e.message);
+        console.warn('Face index warning during create:', e.message);
       }
 
       await employee.save();
     }
 
-    // Record initial salary history entry (1-year standard period)
-    const joinDate = employee.date_of_joining || new Date().toISOString().split('T')[0];
-    const initialToDate = new Date(joinDate);
-    initialToDate.setFullYear(initialToDate.getFullYear() + 1);
+    // Record initial salary history entry only when Admin assigns a positive rate
+    if (!isHrUser && resolvedSalary > 0) {
+      const joinDate = employee.date_of_joining;
+      const initialToDate = new Date(joinDate);
+      initialToDate.setFullYear(initialToDate.getFullYear() + 1);
 
-    await SalaryHistory.create({
-      employee_id: employee.id,
-      revised_by: req.user?.id || 1,
-      old_rate: 0,
-      new_rate: employee.salary_per_hour,
-      effective_from: joinDate,
-      effective_to: initialToDate.toISOString().split('T')[0],
-      reason: 'Initial onboarding salary configuration'
-    });
+      await SalaryHistory.create({
+        employee_id: employee.id,
+        revised_by: req.user?.id || 1,
+        old_rate: 0,
+        new_rate: employee.salary_per_hour,
+        effective_from: joinDate,
+        effective_to: initialToDate.toISOString().split('T')[0],
+        reason: 'Initial onboarding salary configuration'
+      });
+    }
 
     await logAudit({
       admin_id: req.user?.id,
-      action: 'CREATE_EMPLOYEE',
+      action: isHrUser ? 'HR_REGISTER_EMPLOYEE' : 'CREATE_EMPLOYEE',
       module: 'EMPLOYEE',
       record_id: employee.id,
-      new_value: { name, employee_code, department, designation, salary_per_hour },
+      new_value: isHrUser
+        ? { name: employee.name, date_of_joining: employee.date_of_joining, registeredBy: 'HR' }
+        : { name: employee.name, employee_code: employee.employee_code, department: employee.department, designation: employee.designation, salary_per_hour: employee.salary_per_hour },
       req,
     });
+
+    // HR receives ONLY onboarding confirmation (strictly no job/payroll details)
+    if (isHrUser) {
+      return res.status(201).json({
+        success: true,
+        message: 'Employee registered successfully. Pending Job & Payroll assignment by Admin.',
+        employee: {
+          id: employee.id,
+          name: employee.name,
+          date_of_joining: employee.date_of_joining,
+          has_face_enrolled: Boolean(employee.rekognition_face_id),
+        }
+      });
+    }
 
     return res.status(201).json({
       success: true,
@@ -204,6 +261,7 @@ export async function createEmployee(req, res) {
         id: employee.id,
         name: employee.name,
         employee_code: employee.employee_code,
+        date_of_joining: employee.date_of_joining,
         status: employee.status,
       }
     });
@@ -222,6 +280,8 @@ export async function updateEmployee(req, res) {
     const oldData = employee.toJSON();
     const {
       name,
+      employee_code,
+      date_of_joining,
       shift_id,
       salary_per_hour,
       status,
@@ -233,8 +293,24 @@ export async function updateEmployee(req, res) {
       salary_revision_reason,
     } = req.body;
 
+    // Allow Admin to update Employee Code (checking uniqueness)
+    if (employee_code !== undefined && String(employee_code).trim()) {
+      const cleanCode = String(employee_code).trim().toUpperCase();
+      if (cleanCode !== employee.employee_code) {
+        const conflict = await Employee.findOne({ where: { employee_code: cleanCode } });
+        if (conflict) {
+          return res.status(400).json({ success: false, message: `Employee Code "${cleanCode}" is already assigned.` });
+        }
+        employee.employee_code = cleanCode;
+      }
+    }
+
+    if (date_of_joining !== undefined && String(date_of_joining).trim()) {
+      employee.date_of_joining = String(date_of_joining).trim();
+    }
+
     // Check if salary changed
-    if (salary_per_hour !== undefined && parseFloat(salary_per_hour) !== employee.salary_per_hour) {
+    if (salary_per_hour !== undefined && salary_per_hour !== '' && parseFloat(salary_per_hour) !== employee.salary_per_hour) {
       const oldRate = employee.salary_per_hour;
       const newRate = parseFloat(salary_per_hour);
       const fromDate = new Date().toISOString().split('T')[0];
@@ -248,17 +324,38 @@ export async function updateEmployee(req, res) {
         new_rate: newRate,
         effective_from: fromDate,
         effective_to: toDateObj.toISOString().split('T')[0],
-        reason: salary_revision_reason || 'Administrative salary rate revision',
+        reason: salary_revision_reason || 'Administrative salary rate assignment',
       });
 
       employee.salary_per_hour = newRate;
     }
 
-    if (name) employee.name = name;
-    if (shift_id !== undefined) employee.shift_id = shift_id ? parseInt(shift_id) : null;
+    if (name !== undefined && String(name).trim()) employee.name = String(name).trim();
+    if (shift_id !== undefined) employee.shift_id = shift_id ? parseInt(shift_id, 10) : null;
     if (status) employee.status = status;
-    if (department) employee.department = department;
-    if (designation) employee.designation = designation;
+    if (department !== undefined) employee.department = department;
+    if (designation !== undefined) employee.designation = designation;
+
+    // Optional face photo update during Admin edit
+    if (req.body.image) {
+      try {
+        const { saveProfilePhoto } = await import('../services/photoStorageService.js');
+        const photoUrl = await saveProfilePhoto(employee.id, req.body.image);
+        if (photoUrl) employee.profile_photo = photoUrl;
+      } catch (e) {
+        console.warn('Photo update warning:', e.message);
+      }
+      try {
+        const { indexEmployeeFace } = await import('../services/awsRekognitionService.js');
+        const rek = await indexEmployeeFace(employee.id, req.body.image, employee.rekognition_face_id);
+        if (rek && rek.faceId) {
+          employee.rekognition_face_id = rek.faceId;
+          employee.face_id_ref = rek.faceId;
+        }
+      } catch (e) {
+        console.warn('Face index update warning:', e.message);
+      }
+    }
     if (email !== undefined) employee.email = email;
     if (phone !== undefined) employee.phone = phone;
     if (req.body.epf_number !== undefined) employee.epf_number = req.body.epf_number;

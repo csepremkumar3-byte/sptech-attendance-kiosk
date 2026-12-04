@@ -20,6 +20,11 @@ const Admin = sequelize.define('Admin', {
     type: DataTypes.STRING,
     allowNull: false,
   },
+  role: {
+    type: DataTypes.STRING, // 'ADMIN' or 'HR'
+    allowNull: false,
+    defaultValue: 'ADMIN',
+  },
 }, {
   tableName: 'admins',
   timestamps: true,

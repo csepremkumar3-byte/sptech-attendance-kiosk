@@ -3,20 +3,31 @@ import { Admin, Shift, Kiosk, Employee, LeaveType, LeaveBalance, Attendance } fr
 
 export async function seedInitialData() {
   try {
-    // 1. Check or Seed Admin
-    const adminCount = await Admin.count();
-    let admin;
-    if (adminCount === 0) {
+    // 1. Check or Seed Admin & Single HR Officer Account
+    const adminExisting = await Admin.findOne({ where: { username: 'admin' } });
+    if (!adminExisting) {
       const salt = await bcrypt.genSalt(10);
       const password_hash = await bcrypt.hash('admin123', salt);
-      admin = await Admin.create({
+      await Admin.create({
         username: 'admin',
         password_hash,
         name: 'Chief Administrator',
+        role: 'ADMIN',
       });
       console.log('✓ Default Admin created: admin / admin123');
-    } else {
-      admin = await Admin.findOne();
+    }
+
+    const hrExisting = await Admin.findOne({ where: { username: 'hr' } });
+    if (!hrExisting) {
+      const salt = await bcrypt.genSalt(10);
+      const password_hash = await bcrypt.hash('hr123', salt);
+      await Admin.create({
+        username: 'hr',
+        password_hash,
+        name: 'HR Officer',
+        role: 'HR',
+      });
+      console.log('✓ Default HR Officer created: hr / hr123');
     }
 
     // 2. Shifts are user-configured (no default auto-creation)

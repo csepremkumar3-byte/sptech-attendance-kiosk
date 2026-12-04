@@ -16,7 +16,7 @@ export async function authenticate(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ success: false, message: 'Authentication required. Missing Bearer token.' });
+      return res.status(401).json({ success: false, message: 'Authentication required.' });
     }
 
     const token = authHeader.split(' ')[1];
@@ -24,36 +24,49 @@ export async function authenticate(req, res, next) {
 
     if (decoded.role === 'admin') {
       const admin = await Admin.findByPk(decoded.id);
-      if (!admin) {
-        return res.status(401).json({ success: false, message: 'Invalid admin credentials or account deleted' });
+      if (!admin || String(admin.role || 'ADMIN').toUpperCase() !== 'ADMIN') {
+        return res.status(401).json({ success: false, message: 'Invalid administrator credentials.' });
       }
       req.user = { id: admin.id, username: admin.username, name: admin.name, role: 'admin' };
+    } else if (decoded.role === 'hr') {
+      const hrUser = await Admin.findByPk(decoded.id);
+      if (!hrUser || String(hrUser.role || '').toUpperCase() !== 'HR') {
+        return res.status(401).json({ success: false, message: 'Invalid HR account credentials.' });
+      }
+      req.user = { id: hrUser.id, username: hrUser.username, name: hrUser.name, role: 'hr' };
     } else if (decoded.role === 'employee') {
       const emp = await Employee.findByPk(decoded.id);
       if (!emp || emp.status !== 'ACTIVE') {
-        return res.status(401).json({ success: false, message: 'Inactive or deleted employee account' });
+        return res.status(401).json({ success: false, message: 'Inactive or deleted employee account.' });
       }
       req.user = { id: emp.id, name: emp.name, employee_code: emp.employee_code, role: 'employee' };
     } else {
-      return res.status(401).json({ success: false, message: 'Unknown authorization role' });
+      return res.status(401).json({ success: false, message: 'Unknown authorization role.' });
     }
 
     next();
   } catch (err) {
-    return res.status(401).json({ success: false, message: 'Invalid or expired token', error: err.message });
+    return res.status(401).json({ success: false, message: 'Invalid or expired session. Please sign in again.', error: err.message });
   }
 }
 
 export function requireAdmin(req, res, next) {
   if (!req.user || req.user.role !== 'admin') {
-    return res.status(403).json({ success: false, message: 'Access denied: Administrator privilege required' });
+    return res.status(403).json({ success: false, message: 'Access denied: Administrator access required.' });
+  }
+  next();
+}
+
+export function requireHrOrAdmin(req, res, next) {
+  if (!req.user || (req.user.role !== 'hr' && req.user.role !== 'admin')) {
+    return res.status(403).json({ success: false, message: 'Access denied: HR or Administrator access required.' });
   }
   next();
 }
 
 export function requireEmployeeOrAdmin(req, res, next) {
-  if (!req.user) {
-    return res.status(401).json({ success: false, message: 'Unauthorized' });
+  if (!req.user || (req.user.role !== 'employee' && req.user.role !== 'admin')) {
+    return res.status(401).json({ success: false, message: 'Unauthorized.' });
   }
   next();
 }

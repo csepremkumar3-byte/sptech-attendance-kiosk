@@ -25,7 +25,8 @@ export async function punchAttendance(req, res) {
 
     let targetEmployeeId = employee_id;
 
-    // If verification token provided, verify cryptographically (face scan)
+    // Only biometric verification token is allowed on public kiosk punch endpoint;
+    // manual attendance marking is strictly Administrator-only (/attendance/admin-manual-punch)
     if (verificationToken) {
       try {
         const decoded = jwt.verify(verificationToken, JWT_SECRET);
@@ -33,31 +34,18 @@ export async function punchAttendance(req, res) {
       } catch (tokenErr) {
         return res.status(401).json({
           success: false,
-          message: 'Biometric verification token has expired or is invalid. Please re-verify face.'
+          message: 'Face verification expired. Please scan your face again.'
         });
       }
-    } else if (employee_code) {
-      // Manual ID Attendance with Required Password Validation
-      const cleanCode = employee_code.trim().toUpperCase();
-      const emp = await Employee.findOne({ where: { employee_code: cleanCode } });
-      if (!emp) {
-        return res.status(404).json({ success: false, message: `Employee ID "${cleanCode}" not found` });
-      }
-
-      if (!password || !password.trim()) {
-        return res.status(400).json({ success: false, message: 'Password is required to mark manual attendance' });
-      }
-
-      const isMatch = await bcrypt.compare(password.trim(), emp.password_hash);
-      if (!isMatch) {
-        return res.status(401).json({ success: false, message: 'Invalid employee password. Verification failed.' });
-      }
-
-      targetEmployeeId = emp.id;
+    } else {
+      return res.status(403).json({
+        success: false,
+        message: 'Manual attendance can only be recorded by an Administrator.'
+      });
     }
 
     if (!targetEmployeeId) {
-      return res.status(400).json({ success: false, message: 'Valid Employee ID and password or biometric verification required' });
+      return res.status(400).json({ success: false, message: 'Face verification is required.' });
     }
 
     const result = await processPunch({
@@ -69,13 +57,63 @@ export async function punchAttendance(req, res) {
       synced_offline: false,
     });
 
-    if (is_manual_fallback && !result.alreadyPunched) {
-      result.message = `${result.punchName} recorded (Manual Entry)`;
+    return res.json({
+      success: true,
+      ...result,
+    });
+  } catch (err) {
+    return res.status(400).json({
+      success: false,
+      message: err.message,
+    });
+  }
+}
+
+/**
+ * Admin-only Manual Attendance Marking
+ */
+export async function adminManualPunch(req, res) {
+  try {
+    const {
+      employee_id,
+      kiosk_id = null,
+      punch_type,
+      timestamp,
+      reason = 'Manual attendance recorded by Administrator',
+    } = req.body;
+
+    if (!employee_id) {
+      return res.status(400).json({ success: false, message: 'Please select an employee.' });
     }
+
+    const punchTime = timestamp ? new Date(timestamp) : new Date();
+    const result = await processPunch({
+      employee_id: parseInt(employee_id, 10),
+      kiosk_id: kiosk_id ? parseInt(kiosk_id, 10) : null,
+      punch_type: punch_type || undefined,
+      timestamp: punchTime,
+      synced_offline: false,
+    });
+
+    await logAudit({
+      admin_id: req.user?.id,
+      action: 'ADMIN_MANUAL_PUNCH',
+      module: 'ATTENDANCE',
+      record_id: result.attendance?.id,
+      new_value: {
+        employee_id,
+        punchName: result.punchName,
+        timestamp: punchTime.toISOString(),
+        reason,
+      },
+      req,
+    });
 
     return res.json({
       success: true,
-      is_manual_fallback: Boolean(is_manual_fallback),
+      message: result.alreadyPunched
+        ? result.message
+        : `Manual ${result.punchName} recorded for ${result.employee?.name}`,
       ...result,
     });
   } catch (err) {

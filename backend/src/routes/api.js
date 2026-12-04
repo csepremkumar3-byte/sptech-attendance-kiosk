@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { authenticate, requireAdmin, requireEmployeeOrAdmin } from '../middleware/auth.js';
+import { authenticate, requireAdmin, requireHrOrAdmin, requireEmployeeOrAdmin } from '../middleware/auth.js';
 import * as authCtrl from '../controllers/authController.js';
 import * as empCtrl from '../controllers/employeeController.js';
 import * as faceCtrl from '../controllers/faceController.js';
@@ -18,19 +18,21 @@ const router = Router();
 
 // 1. Authentication
 router.post('/auth/admin/login', authCtrl.adminLogin);
+router.post('/auth/hr/login', authCtrl.hrLogin);
 router.post('/auth/employee/login', authCtrl.employeeLogin);
 router.get('/auth/me', authenticate, authCtrl.getMe);
 
-// 2. Kiosk Face AI Verification & Kiosk Public Endpoints
+// 2. Kiosk Face Verification & HR Onboarding Endpoints
 router.get('/employees/code/:code', empCtrl.getEmployeeByCode);
 router.post('/face/verify', faceCtrl.verifyFace);
 router.post('/face/identify-punch', faceCtrl.identifyAndPunch);
 router.post('/attendance/punch', attCtrl.punchAttendance);
 router.post('/attendance/sync-offline', attCtrl.syncOfflineBatch);
 
-// 3. Employees
-router.get('/employees', authenticate, empCtrl.getAllEmployees);
-router.get('/employees/:id', authenticate, empCtrl.getEmployeeById);
+// 3. Employees (HR can register onboarding details ONLY; Admin has full access + Job & Payroll Assignment)
+router.post('/hr/employees', authenticate, requireHrOrAdmin, empCtrl.createEmployee);
+router.get('/employees', authenticate, requireAdmin, empCtrl.getAllEmployees);
+router.get('/employees/:id', authenticate, requireAdmin, empCtrl.getEmployeeById);
 router.post('/employees', authenticate, requireAdmin, empCtrl.createEmployee);
 router.put('/employees/:id', authenticate, requireAdmin, empCtrl.updateEmployee);
 router.post('/employees/:id/face', authenticate, requireAdmin, empCtrl.enrollFace);
@@ -48,10 +50,11 @@ router.post('/shifts', authenticate, requireAdmin, shiftCtrl.createShift);
 router.put('/shifts/:id', authenticate, requireAdmin, shiftCtrl.updateShift);
 
 // 6. Attendance
-router.get('/attendance/today', authenticate, attCtrl.getTodayAttendance);
-router.get('/attendance/history', authenticate, attCtrl.getAttendanceHistory);
+router.get('/attendance/today', authenticate, requireAdmin, attCtrl.getTodayAttendance);
+router.get('/attendance/history', authenticate, requireAdmin, attCtrl.getAttendanceHistory);
 router.get('/attendance/my', authenticate, requireEmployeeOrAdmin, attCtrl.getMyAttendance);
 router.post('/attendance/override', authenticate, requireAdmin, attCtrl.overrideAttendance);
+router.post('/attendance/admin-manual-punch', authenticate, requireAdmin, attCtrl.adminManualPunch);
 
 // 7. Leaves
 router.get('/leave-types', leaveCtrl.getLeaveTypes);

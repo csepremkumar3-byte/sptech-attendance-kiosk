@@ -1,3 +1,4 @@
+import { Op } from 'sequelize';
 import { Attendance, Employee, Shift, Kiosk } from '../models/index.js';
 
 const DUPLICATE_COOLDOWN_SECONDS = 240; // 4 minutes cooldown to prevent accidental duplicate punches
@@ -418,7 +419,42 @@ export async function processPunch({
   }
 
   // 7. Recalculate worked hours (8-hour tally), outside hours, shortfall, and OT
-  const calc = calculateAttendanceHours(attendance, employee.shift);
+  let calc = calculateAttendanceHours(attendance, employee.shift);
+
+  // 7a. Automatic Monthly Permission (2 x 1hr/month):
+  // If worker completed an OUT punch with shortfall <= 1.00h (worked >= 7.00h and < 8.00h)
+  // and has monthly permissions remaining (< 2), automatically apply up to 1.00h to tally 8h.
+  // If worker later works enough inside hours to reach >= 8.00h on their own, automatically refund it!
+  if (direction === 'OUT' && !attendance.is_overridden) {
+    const baseWork = Math.round((calc.inside_hours + calc.office_slip_hours) * 100) / 100;
+    const reqHours = calc.required_hours || 8.0;
+
+    if (baseWork >= reqHours && Number(attendance.permission_hours) > 0) {
+      attendance.permission_hours = 0;
+      calc = calculateAttendanceHours(attendance, employee.shift);
+    } else if (baseWork >= (reqHours - MAX_PERMISSION_HOURS_PER_USE) && baseWork < reqHours && Number(attendance.permission_hours) === 0) {
+      const ym = String(attendance.date).slice(0, 7);
+      const [year, m] = ym.split('-').map(Number);
+      const lastDay = new Date(year, m, 0).getDate();
+      const usedOtherDays = await Attendance.count({
+        where: {
+          employee_id: attendance.employee_id,
+          id: { [Op.ne]: attendance.id },
+          date: { [Op.between]: [`${ym}-01`, `${ym}-${String(lastDay).padStart(2, '0')}`] },
+          permission_hours: { [Op.gt]: 0 },
+        }
+      });
+
+      if (usedOtherDays < MAX_MONTHLY_PERMISSIONS) {
+        attendance.permission_hours = Math.min(
+          MAX_PERMISSION_HOURS_PER_USE,
+          Math.round((reqHours - baseWork) * 100) / 100
+        );
+        calc = calculateAttendanceHours(attendance, employee.shift);
+      }
+    }
+  }
+
   attendance.hours_worked = calc.hours_worked;
   attendance.ot_hours = calc.ot_hours;
   attendance.outside_hours = calc.outside_hours;

@@ -79,6 +79,14 @@ export const AdminPage: React.FC = () => {
 
   // Modals & Forms
   const [showAddEmpModal, setShowAddEmpModal] = useState(false);
+  const [editingEmpId, setEditingEmpId] = useState<number | null>(null);
+  const [showAdminManualPunchModal, setShowAdminManualPunchModal] = useState(false);
+  const [adminManualPunchForm, setAdminManualPunchForm] = useState({
+    employee_id: '',
+    timestamp: '',
+    reason: '',
+  });
+  const [adminManualPunchLoading, setAdminManualPunchLoading] = useState(false);
   const [showEnrollModal, setShowEnrollModal] = useState(false);
   const [selectedEmpForEnroll, setSelectedEmpForEnroll] = useState<any | null>(null);
   const [enrollSuccessMsg, setEnrollSuccessMsg] = useState<string | null>(null);
@@ -133,6 +141,7 @@ export const AdminPage: React.FC = () => {
   const initialEmpForm = {
     name: '',
     surname: '',
+    date_of_joining: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
     dob: '',
     phone: '',
     email: '',
@@ -150,11 +159,11 @@ export const AdminPage: React.FC = () => {
     education_details: '',
     previous_experience: '',
     employee_code: '',
-    password: 'password123',
+    password: '',
     shift_id: '',
-    salary_per_hour: 150,
-    department: 'Operations',
-    designation: 'Staff',
+    salary_per_hour: '' as any,
+    department: '',
+    designation: '',
     epf_number: '',
     face_image: '',
     face_embedding: null as any,
@@ -316,27 +325,102 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  // Create Employee with simultaneous Face Biometrics Registration
+  const openEditEmployeeModal = (emp: any) => {
+    setEditingEmpId(emp.id);
+    setEmpForm({
+      name: emp.name || '',
+      surname: emp.surname || '',
+      date_of_joining: emp.date_of_joining || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
+      dob: emp.dob || '',
+      phone: emp.phone || '',
+      email: emp.email || '',
+      address: emp.address || '',
+      govt_id_no: emp.govt_id_no || '',
+      blood_group: emp.blood_group || '',
+      bank_name: emp.bank_name || '',
+      bank_acc_no: emp.bank_acc_no || '',
+      bank_acc_holder: emp.bank_acc_holder || '',
+      bank_ifsc: emp.bank_ifsc || '',
+      emergency_name: emp.emergency_name || '',
+      emergency_phone: emp.emergency_phone || '',
+      emergency_address: emp.emergency_address || '',
+      emergency_relationship: emp.emergency_relationship || '',
+      education_details: emp.education_details || '',
+      previous_experience: emp.previous_experience || '',
+      employee_code: emp.employee_code || '',
+      password: '',
+      shift_id: emp.shift_id ? String(emp.shift_id) : '',
+      salary_per_hour: emp.salary_per_hour ?? '',
+      department: emp.department === 'Pending Assignment' ? '' : (emp.department || ''),
+      designation: emp.designation === 'Pending Assignment' ? '' : (emp.designation || ''),
+      epf_number: emp.epf_number || '',
+      face_image: '',
+      face_embedding: null,
+    });
+    setIsFaceCameraOpenForReg(false);
+    setShowAddEmpModal(true);
+  };
+
+  // Create or Update Employee (Admin enters BOTH Personal Details & Job/Payroll Assignment)
   const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!empForm.name.trim() || !empForm.date_of_joining.trim()) {
+      alert('Name and Date of Joining are required.');
+      return;
+    }
+
     try {
-      const res = await apiRequest('/employees', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...empForm,
-          image: empForm.face_image || undefined,
-          embedding: empForm.face_embedding || undefined,
-        }),
+      const endpoint = editingEmpId ? `/employees/${editingEmpId}` : '/employees';
+      const method = editingEmpId ? 'PUT' : 'POST';
+      const payload: any = {
+        ...empForm,
+        password: empForm.password || undefined,
+        image: empForm.face_image || undefined,
+        embedding: empForm.face_embedding || undefined,
+      };
+
+      const res = await apiRequest(endpoint, {
+        method,
+        body: JSON.stringify(payload),
       });
       if (res.success) {
         setShowAddEmpModal(false);
+        setEditingEmpId(null);
         setIsFaceCameraOpenForReg(false);
         setEmpForm(initialEmpForm);
         loadData();
-        alert(`Employee ${empForm.name} registered successfully${empForm.face_image ? ' with Face Biometrics Enrolled' : ''}!`);
       }
     } catch (err: any) {
-      alert(err.message || 'Error registering employee');
+      alert(err.message || 'Error saving employee');
+    }
+  };
+
+  // Admin-Only Manual Attendance Marking
+  const handleAdminManualPunch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminManualPunchForm.employee_id) {
+      alert('Please select an employee.');
+      return;
+    }
+    setAdminManualPunchLoading(true);
+    try {
+      const res = await apiRequest('/attendance/admin-manual-punch', {
+        method: 'POST',
+        body: JSON.stringify({
+          employee_id: Number(adminManualPunchForm.employee_id),
+          timestamp: adminManualPunchForm.timestamp ? new Date(adminManualPunchForm.timestamp).toISOString() : undefined,
+          reason: adminManualPunchForm.reason.trim() || 'Manual attendance marked by Admin',
+        }),
+      });
+      if (res.success) {
+        setShowAdminManualPunchModal(false);
+        setAdminManualPunchForm({ employee_id: '', timestamp: '', reason: '' });
+        loadData();
+      }
+    } catch (err: any) {
+      alert(err.message || 'Failed to record manual attendance');
+    } finally {
+      setAdminManualPunchLoading(false);
     }
   };
 
@@ -862,7 +946,12 @@ export const AdminPage: React.FC = () => {
                   <span>Wipe All Data</span>
                 </button>
                 <button
-                  onClick={() => setShowAddEmpModal(true)}
+                  onClick={() => {
+                    setEditingEmpId(null);
+                    setEmpForm(initialEmpForm);
+                    setIsFaceCameraOpenForReg(false);
+                    setShowAddEmpModal(true);
+                  }}
                   className="px-4 py-2 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-xs font-semibold text-white flex items-center space-x-1.5 transition cursor-pointer shadow-xs"
                 >
                   <Plus className="w-4 h-4" />
@@ -906,7 +995,14 @@ export const AdminPage: React.FC = () => {
                           <span className="font-semibold text-[#1A1D23]">{emp.name}</span>
                         </div>
                       </td>
-                      <td className="p-3.5 text-slate-600">{emp.department} • {emp.designation}</td>
+                      <td className="p-3.5 text-slate-600">
+                        <span>{emp.department} • {emp.designation}</span>
+                        {(Number(emp.salary_per_hour) <= 0 || !emp.shift_id) && (
+                          <span className="block mt-0.5 text-[10px] font-semibold text-amber-700">
+                            Pending Job/Payroll
+                          </span>
+                        )}
+                      </td>
                       <td className="p-3.5">
                         <select
                           value={emp.shift_id || ''}
@@ -957,6 +1053,14 @@ export const AdminPage: React.FC = () => {
                         </span>
                       </td>
                       <td className="p-3.5 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openEditEmployeeModal(emp)}
+                          className="px-2.5 py-1 rounded-lg bg-[#1A73C7] hover:bg-[#0F4C81] text-white text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
+                          title="Edit employee details & assign Job/Payroll"
+                        >
+                          <span>Edit</span>
+                        </button>
                         <button
                           onClick={() => {
                             setSelectedEmpForProfile(emp);
@@ -1059,14 +1163,24 @@ export const AdminPage: React.FC = () => {
                 </div>
 
                 {attendanceViewMode === 'today' && (
-                  <a
-                    href="/api/reports/attendance?format=csv"
-                    download
-                    className="px-3.5 py-1.5 rounded-xl bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-xs font-semibold text-[#0F4C81] flex items-center space-x-1.5 transition shadow-2xs"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>Export CSV</span>
-                  </a>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminManualPunchModal(true)}
+                      className="px-3.5 py-1.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Manual Punch</span>
+                    </button>
+                    <a
+                      href="/api/reports/attendance?format=csv"
+                      download
+                      className="px-3.5 py-1.5 rounded-xl bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-xs font-semibold text-[#0F4C81] flex items-center space-x-1.5 transition shadow-2xs"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Export CSV</span>
+                    </a>
+                  </>
                 )}
               </div>
             </div>
@@ -1987,12 +2101,17 @@ export const AdminPage: React.FC = () => {
             <div className="flex items-center justify-between pb-3 border-b border-[#E4E7EB]">
               <div>
                 <h3 className="font-bold text-base text-[#1A1D23]">Register & Onboard New Employee</h3>
-                <p className="text-xs text-slate-500">Complete personal, banking, education, and simultaneous face biometric registration</p>
+                <p className="text-xs text-slate-500">
+                  {editingEmpId
+                    ? 'Update personal details, job & payroll assignment, or face profile'
+                    : 'Only Name and Date of Joining are required; all other fields are optional'}
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   setShowAddEmpModal(false);
+                  setEditingEmpId(null);
                   setIsFaceCameraOpenForReg(false);
                   setEmpForm(initialEmpForm);
                 }}
@@ -2008,9 +2127,9 @@ export const AdminPage: React.FC = () => {
                 <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
                   1. Personal Details
                 </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
-                    <label className="block text-slate-600 mb-1 font-semibold">First Name *</label>
+                    <label className="block text-slate-600 mb-1 font-semibold">Full Name *</label>
                     <input
                       type="text"
                       required
@@ -2021,17 +2140,27 @@ export const AdminPage: React.FC = () => {
                     />
                   </div>
                   <div>
+                    <label className="block text-slate-600 mb-1 font-semibold">Date of Joining *</label>
+                    <input
+                      type="date"
+                      required
+                      value={empForm.date_of_joining}
+                      onChange={(e) => setEmpForm({ ...empForm, date_of_joining: e.target.value })}
+                      className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
+                    />
+                  </div>
+                  <div>
                     <label className="block text-slate-600 mb-1 font-semibold">Surname</label>
                     <input
                       type="text"
-                      placeholder="e.g. Sharma"
+                      placeholder="Optional"
                       value={empForm.surname}
                       onChange={(e) => setEmpForm({ ...empForm, surname: e.target.value })}
                       className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-600 mb-1 font-semibold">Date of Birth (DOB)</label>
+                    <label className="block text-slate-600 mb-1 font-semibold">Date of Birth</label>
                     <input
                       type="date"
                       value={empForm.dob}
@@ -2226,18 +2355,17 @@ export const AdminPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* SECTION 5: Operational & Payroll Assignment */}
+              {/* SECTION 5: Operational & Payroll Assignment (Admin Only) */}
               <div className="space-y-2.5 pt-2 border-t border-[#E4E7EB]">
                 <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
-                  5. Job & Payroll Assignment
+                  5. Job & Payroll Assignment (Admin Only)
                 </span>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
-                    <label className="block text-slate-600 mb-1 font-semibold">Employee ID *</label>
+                    <label className="block text-slate-600 mb-1 font-semibold">Employee ID</label>
                     <input
                       type="text"
-                      required
-                      placeholder="e.g. EMP007"
+                      placeholder="Auto if blank"
                       value={empForm.employee_code}
                       onChange={(e) => setEmpForm({ ...empForm, employee_code: e.target.value.toUpperCase() })}
                       className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] uppercase font-mono outline-none focus:border-[#1A73C7]"
@@ -2247,21 +2375,21 @@ export const AdminPage: React.FC = () => {
                     <label className="block text-slate-600 mb-1 font-semibold">Password</label>
                     <input
                       type="text"
-                      required
-                      placeholder="e.g. emp123"
+                      placeholder="Optional"
                       value={empForm.password}
                       onChange={(e) => setEmpForm({ ...empForm, password: e.target.value })}
                       className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-600 mb-1 font-semibold">Hourly Rate (₹) *</label>
+                    <label className="block text-slate-600 mb-1 font-semibold">Hourly Rate (₹)</label>
                     <input
                       type="number"
-                      required
+                      min="0"
+                      step="any"
                       placeholder="e.g. 150"
                       value={empForm.salary_per_hour}
-                      onChange={(e) => setEmpForm({ ...empForm, salary_per_hour: parseFloat(e.target.value) || 0 })}
+                      onChange={(e) => setEmpForm({ ...empForm, salary_per_hour: e.target.value })}
                       className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
                     />
                   </div>
@@ -2398,6 +2526,7 @@ export const AdminPage: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setShowAddEmpModal(false);
+                    setEditingEmpId(null);
                     setIsFaceCameraOpenForReg(false);
                     setEmpForm(initialEmpForm);
                   }}
@@ -2409,7 +2538,7 @@ export const AdminPage: React.FC = () => {
                   type="submit"
                   className="px-6 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold transition shadow-xs cursor-pointer active:scale-95"
                 >
-                  Save & Complete Registration
+                  {editingEmpId ? 'Save Changes' : 'Save & Complete Registration'}
                 </button>
               </div>
             </form>
@@ -2452,6 +2581,84 @@ export const AdminPage: React.FC = () => {
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ADMIN-ONLY MANUAL ATTENDANCE PUNCH */}
+      {showAdminManualPunchModal && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E4E7EB] rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl animate-in zoom-in-95">
+            <div className="flex items-center justify-between border-b border-[#E4E7EB] pb-3">
+              <div>
+                <h3 className="font-bold text-base text-[#1A1D23]">Manual Attendance</h3>
+                <p className="text-xs text-slate-500">Admin-only punch entry</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdminManualPunchModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAdminManualPunch} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-600 mb-1 font-semibold">Employee *</label>
+                <select
+                  required
+                  value={adminManualPunchForm.employee_id}
+                  onChange={(e) => setAdminManualPunchForm({ ...adminManualPunchForm, employee_id: e.target.value })}
+                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
+                >
+                  <option value="">Select Employee</option>
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name} ({emp.employee_code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-600 mb-1 font-semibold">Date & Time (Optional — defaults to now)</label>
+                <input
+                  type="datetime-local"
+                  value={adminManualPunchForm.timestamp}
+                  onChange={(e) => setAdminManualPunchForm({ ...adminManualPunchForm, timestamp: e.target.value })}
+                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 mb-1 font-semibold">Reason</label>
+                <input
+                  type="text"
+                  placeholder="Optional note"
+                  value={adminManualPunchForm.reason}
+                  onChange={(e) => setAdminManualPunchForm({ ...adminManualPunchForm, reason: e.target.value })}
+                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
+                />
+              </div>
+
+              <div className="pt-2 flex space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAdminManualPunchModal(false)}
+                  className="w-1/2 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={adminManualPunchLoading}
+                  className="w-1/2 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-50 text-white font-semibold shadow-xs cursor-pointer"
+                >
+                  {adminManualPunchLoading ? 'Saving...' : 'Record Punch'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
