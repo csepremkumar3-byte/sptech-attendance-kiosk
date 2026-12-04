@@ -188,16 +188,9 @@ export async function createEmployee(req, res) {
       previous_experience: previous_experience || null,
     });
 
-    // If initial face photo provided, save photo and index face profile
+    // If initial face photo provided, validate & index BEFORE keeping record on duplicate collision
+    let faceWarning = null;
     if (req.body.image) {
-      try {
-        const { saveProfilePhoto } = await import('../services/photoStorageService.js');
-        const photoUrl = await saveProfilePhoto(employee.id, req.body.image);
-        if (photoUrl) employee.profile_photo = photoUrl;
-      } catch (e) {
-        console.warn('Photo save error:', e.message);
-      }
-
       try {
         const { indexEmployeeFace } = await import('../services/awsRekognitionService.js');
         const rek = await indexEmployeeFace(employee.id, req.body.image);
@@ -206,7 +199,24 @@ export async function createEmployee(req, res) {
           employee.face_id_ref = rek.faceId;
         }
       } catch (e) {
-        console.warn('Face index warning during create:', e.message);
+        console.warn('Face index error during create:', e.message);
+        // If this face already belongs to another active employee, roll back the duplicate creation and inform the user clearly!
+        if (e.message && e.message.includes('already registered under')) {
+          await employee.destroy();
+          return res.status(400).json({
+            success: false,
+            message: e.message,
+          });
+        }
+        faceWarning = e.message;
+      }
+
+      try {
+        const { saveProfilePhoto } = await import('../services/photoStorageService.js');
+        const photoUrl = await saveProfilePhoto(employee.id, req.body.image);
+        if (photoUrl) employee.profile_photo = photoUrl;
+      } catch (e) {
+        console.warn('Photo save error:', e.message);
       }
 
       await employee.save();
@@ -244,7 +254,10 @@ export async function createEmployee(req, res) {
     if (isHrUser) {
       return res.status(201).json({
         success: true,
-        message: 'Employee registered successfully. Pending Job & Payroll assignment by Admin.',
+        message: faceWarning
+          ? `Employee saved, but face needs re-capture: ${faceWarning}`
+          : 'Employee registered successfully. Pending Job & Payroll assignment by Admin.',
+        faceWarning,
         employee: {
           id: employee.id,
           name: employee.name,
@@ -256,7 +269,10 @@ export async function createEmployee(req, res) {
 
     return res.status(201).json({
       success: true,
-      message: 'Employee created successfully',
+      message: faceWarning
+        ? `Employee created, but face needs re-capture: ${faceWarning}`
+        : 'Employee created successfully',
+      faceWarning,
       employee: {
         id: employee.id,
         name: employee.name,

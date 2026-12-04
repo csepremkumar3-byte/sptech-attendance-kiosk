@@ -159,12 +159,14 @@ export async function identifyAndPunch(req, res) {
         await FaceVerificationLog.create({
           kiosk_id: kiosk_id ? parseInt(kiosk_id) : null,
           status: 'FAILED',
-          similarity_score: rekMatch?.similarity ? rekMatch.similarity / 100 : 0,
+          similarity_score: rekMatch?.similarity
+            ? rekMatch.similarity / 100
+            : (rekMatch?.highestSimilarity ? rekMatch.highestSimilarity / 100 : 0),
           liveness_score: livenessScore ? parseFloat(livenessScore) : 0.85,
           failure_reason: rekMatch?.noFaceDetected
             ? 'No face detected'
             : rekMatch?.ambiguous
-            ? 'Ambiguous match rejected for security'
+            ? `Ambiguous match between employee IDs [${(rekMatch.conflictingEmployeeIds || []).join(', ')}]`
             : 'Face not recognized'
         });
       } catch (logErr) {

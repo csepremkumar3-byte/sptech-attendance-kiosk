@@ -228,13 +228,14 @@ export async function searchEmployeeFace(imageBase64, similarityThreshold = DEFA
 
   // Ambiguity Guard: if two different employees both match closely (within 3%), refuse to guess!
   if (ranked.length > 1) {
-    const [, secondMatch] = ranked[1];
+    const [secondEmpId, secondMatch] = ranked[1];
     const margin = bestMatch.Similarity - secondMatch.Similarity;
     if (margin < MIN_DISAMBIGUATION_MARGIN) {
       return {
         matched: false,
         ambiguous: true,
-        message: 'Unable to confirm identity clearly. Please step closer in good lighting and try again.',
+        conflictingEmployeeIds: [bestEmpId, secondEmpId],
+        message: 'Duplicate face detected across multiple profiles. Please ask your Administrator to check face enrollment.',
         highestSimilarity: Math.round(bestMatch.Similarity * 100) / 100,
       };
     }
