@@ -119,13 +119,13 @@ export async function exportBonusCsv(req, res) {
       '',
       '',
       '',
-      report.companyTotals.totalEligibleSalary.toFixed(2),
-      report.companyTotals.totalOtExcluded.toFixed(2),
+      (report.companyTotals.totalEligibleSalary || 0).toFixed(2),
+      (report.companyTotals.totalOtSalaryExcluded || 0).toFixed(2),
       '',
       '',
       '',
       '',
-      report.companyTotals.totalBonusPayable.toFixed(2)
+      (report.companyTotals.totalBonusPayable || 0).toFixed(2)
     ]);
 
     const csvContent = rows.map(r => r.join(',')).join('\n');

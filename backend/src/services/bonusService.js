@@ -112,7 +112,7 @@ export async function calculateRangeBonus({
 
         // Approximate OT hours from payroll
         const hourlyRate = emp.salary_per_hour || 150;
-        const multiplier = emp.shift?.ot_rate_multiplier || 1.5;
+        const multiplier = emp.shift?.ot_rate_multiplier ?? 1.0;
         monthOtHours = monthOtSalary > 0 ? Math.round((monthOtSalary / (hourlyRate * multiplier)) * 100) / 100 : 0;
       } else {
         // Calculate dynamically from attendance
