@@ -489,9 +489,8 @@ export const KioskPage: React.FC = () => {
             </div>
 
             {punchResult.alreadyPunched ? (
-              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-1.5">
-                <p className="font-bold text-sm">Your attendance is already recorded.</p>
-                <p className="leading-relaxed text-amber-800">{punchResult.message}</p>
+              <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 text-amber-900 text-xs">
+                <p className="font-semibold text-sm">{punchResult.message || 'Attendance already recorded.'}</p>
               </div>
             ) : (
               <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E4E7EB] text-left space-y-2.5 text-xs">

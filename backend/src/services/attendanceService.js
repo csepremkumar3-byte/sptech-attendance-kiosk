@@ -308,21 +308,18 @@ export async function processPunch({
     const diffSeconds = (punchDate.getTime() - new Date(lastLog.timestamp).getTime()) / 1000;
 
     if (diffSeconds >= 0 && diffSeconds < DUPLICATE_COOLDOWN_SECONDS) {
-      const remainingSeconds = Math.ceil(DUPLICATE_COOLDOWN_SECONDS - diffSeconds);
-      const waitText = formatWaitDuration(remainingSeconds);
       const lastTimeFormatted = formatShortTime(lastLog.timestamp);
       const calc = calculateAttendanceHours(attendance, employee.shift);
 
       return {
         alreadyPunched: true,
-        remainingSeconds,
         lastPunchTime: lastTimeFormatted,
         punchName: lastLog.label,
         direction: lastLog.direction,
         punchCount: logs.length,
         punchLogs: logs,
         summary: calc,
-        message: `Already punched (${lastLog.label}) at ${lastTimeFormatted}. Please wait ${waitText} before punching again.`,
+        message: `${lastLog.label} already recorded at ${lastTimeFormatted}.`,
         attendance,
         employee: {
           id: employee.id,
