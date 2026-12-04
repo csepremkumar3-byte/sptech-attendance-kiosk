@@ -61,6 +61,7 @@ export async function exportBonusCsv(req, res) {
       endMonth = '2026-10',
       percentage = 8.33,
       incentive = 0,
+      employeeId,
     } = req.query;
 
     if (!startMonth) startMonth = '2025-11';
@@ -71,6 +72,7 @@ export async function exportBonusCsv(req, res) {
       endMonth,
       bonusPercentage: parseFloat(percentage) || 8.33,
       bonusIncentive: parseFloat(incentive) || 0,
+      employeeId: employeeId ? parseInt(employeeId, 10) : null,
     });
 
     // Generate clean CSV

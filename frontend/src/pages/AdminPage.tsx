@@ -31,6 +31,7 @@ import { apiRequest, getStoredToken, removeStoredToken, getStoredUser } from '..
 import { CameraView } from '../camera/CameraView';
 import { FaceDetectionResult } from '../face-ai/faceEngine';
 import { AttendanceHeatmap } from '../components/AttendanceHeatmap';
+import { EmployeeAvatar } from '../components/EmployeeAvatar';
 
 export const AdminPage: React.FC = () => {
   const navigate = useNavigate();
@@ -127,7 +128,8 @@ export const AdminPage: React.FC = () => {
   const [payrollPreviews, setPayrollPreviews] = useState<any[]>([]);
   const [payrollLoading, setPayrollLoading] = useState(false);
 
-  // Bonus Calculation State (Customizable Range, Percentage & Incentives - Excludes OT)
+  // Bonus Calculation State (Individual Employee or All Employees - Excludes OT)
+  const [bonusEmployeeId, setBonusEmployeeId] = useState<string>('');
   const [bonusStartMonth, setBonusStartMonth] = useState('2025-11');
   const [bonusEndMonth, setBonusEndMonth] = useState('2026-10');
   const [bonusPercentage, setBonusPercentage] = useState<number>(8.33);
@@ -264,6 +266,8 @@ export const AdminPage: React.FC = () => {
         const pRes = await apiRequest('/payroll');
         if (pRes.success) setPayrolls(pRes.payrolls);
       } else if (activeTab === 'bonus') {
+        const empRes = await apiRequest('/employees');
+        if (empRes.success) setEmployees(empRes.employees);
         loadBonusCalculation();
       } else if (activeTab === 'audit') {
         const aRes = await apiRequest('/audit');
@@ -283,7 +287,7 @@ export const AdminPage: React.FC = () => {
       const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
       const res = await apiRequest(`/attendance/history?employee_id=${empId}&startDate=${startDate}&endDate=${endDate}`);
       if (res.success) {
-        // Map database records into heatmap friendly format
+        // Map database records into full-detail landscape heatmap format
         const formatted = (res.attendances || []).map((att: any) => ({
           id: att.id,
           date: att.date,
@@ -293,10 +297,20 @@ export const AdminPage: React.FC = () => {
           evening_out: att.evening_out_punch ? new Date(att.evening_out_punch).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null,
           hours_worked: att.hours_worked,
           ot_hours: att.ot_hours,
+          permission_hours: att.permission_hours,
+          office_slip_hours: att.office_slip_hours,
+          office_slip_no: att.office_slip_no,
+          shortfall_hours: att.shortfall_hours,
+          outside_hours: att.outside_hours,
+          outside_intervals: att.outside_intervals,
+          monthly_permissions_used: att.monthly_permissions_used,
           daily_status: att.daily_status,
+          is_overridden: att.is_overridden,
           is_manual_override: att.is_overridden,
+          override_reason: att.override_reason,
           kiosk_name: att.kiosk?.device_name,
-          notes: att.notes || (att.is_overridden ? `Overridden: ${att.override_reason}` : ''),
+          employee: att.employee,
+          notes: att.notes || (att.is_overridden ? `Adjusted: ${att.override_reason}` : ''),
         }));
         setWorkerMonthlyAttendances(formatted);
       }
@@ -620,15 +634,22 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  // Bonus Calculation Loader (Excluding OT)
-  const loadBonusCalculation = async (start = bonusStartMonth, end = bonusEndMonth, pct = bonusPercentage, inc = bonusIncentive) => {
+  // Bonus Calculation Loader (Supports Individual Employee or All Employees — Excludes OT)
+  const loadBonusCalculation = async (
+    start = bonusStartMonth,
+    end = bonusEndMonth,
+    pct = bonusPercentage,
+    inc = bonusIncentive,
+    empId = bonusEmployeeId
+  ) => {
     setBonusLoading(true);
     try {
+      const empQuery = empId ? `&employeeId=${empId}` : '';
       let res;
       try {
-        res = await apiRequest(`/bonus/calculate?startMonth=${start}&endMonth=${end}&percentage=${pct}&incentive=${inc}`);
+        res = await apiRequest(`/bonus/calculate?startMonth=${start}&endMonth=${end}&percentage=${pct}&incentive=${inc}${empQuery}`);
       } catch {
-        res = await apiRequest(`/bonus?startMonth=${start}&endMonth=${end}&percentage=${pct}&incentive=${inc}`);
+        res = await apiRequest(`/bonus?startMonth=${start}&endMonth=${end}&percentage=${pct}&incentive=${inc}${empQuery}`);
       }
       if (res && (res.success || res.employees)) {
         setBonusData(res.data || res);
@@ -655,11 +676,12 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  // Bonus CSV Export
+  // Bonus CSV Export (Individual Employee or All Employees)
   const handleExportBonusCsv = async () => {
     try {
       const token = getStoredToken();
-      const url = `/api/bonus/export?startMonth=${bonusStartMonth}&endMonth=${bonusEndMonth}&percentage=${bonusPercentage}&incentive=${bonusIncentive}`;
+      const empQuery = bonusEmployeeId ? `&employeeId=${bonusEmployeeId}` : '';
+      const url = `/api/bonus/export?startMonth=${bonusStartMonth}&endMonth=${bonusEndMonth}&percentage=${bonusPercentage}&incentive=${bonusIncentive}${empQuery}`;
       const res = await fetch(url, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
@@ -981,18 +1003,8 @@ export const AdminPage: React.FC = () => {
                       <td className="p-3.5 font-mono text-[#0F4C81] font-bold">{emp.employee_code}</td>
                       <td className="p-3.5">
                         <div className="flex items-center space-x-2.5">
-                          {emp.profile_photo ? (
-                            <img
-                              src={emp.profile_photo}
-                              alt={emp.name}
-                              className="w-8 h-8 rounded-full object-cover border border-[#E4E7EB] shadow-2xs"
-                            />
-                          ) : (
-                            <div className="w-8 h-8 rounded-full bg-[#1A73C7]/10 text-[#1A73C7] font-bold flex items-center justify-center text-xs">
-                              {emp.name.charAt(0).toUpperCase()}
-                            </div>
-                          )}
-                          <span className="font-semibold text-[#1A1D23]">{emp.name}</span>
+                          <EmployeeAvatar name={emp.name} size="sm" />
+                          <span className="font-semibold text-slate-800">{emp.name}</span>
                         </div>
                       </td>
                       <td className="p-3.5 text-slate-600">
@@ -1275,8 +1287,13 @@ export const AdminPage: React.FC = () => {
                     return (
                     <tr key={att.id} className="hover:bg-[#F7F8FA] transition">
                       <td className="p-3.5">
-                        <span className="font-semibold text-[#1A1D23] block">{att.employee?.name}</span>
-                        <span className="font-mono text-slate-500 text-[10px]">{att.employee?.employee_code}</span>
+                        <div className="flex items-center space-x-2.5">
+                          <EmployeeAvatar name={att.employee?.name} size="sm" />
+                          <div>
+                            <span className="font-semibold text-slate-800 block">{att.employee?.name}</span>
+                            <span className="font-mono text-slate-500 text-[10px]">{att.employee?.employee_code}</span>
+                          </div>
+                        </div>
                       </td>
                       <td className="p-3.5 font-mono text-slate-700">
                         {att.morning_in_punch ? new Date(att.morning_in_punch).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}
@@ -1670,8 +1687,13 @@ export const AdminPage: React.FC = () => {
                     {payrollPreviews.map((p, i) => (
                       <tr key={i} className="hover:bg-[#F7F8FA] transition">
                         <td className="p-3.5">
-                          <span className="font-semibold text-[#1A1D23] block">{p.employee?.name}</span>
-                          <span className="font-mono text-slate-500 text-[10px]">{p.employee?.employee_code}</span>
+                          <div className="flex items-center space-x-2.5">
+                            <EmployeeAvatar name={p.employee?.name} size="sm" />
+                            <div>
+                              <span className="font-semibold text-slate-800 block">{p.employee?.name}</span>
+                              <span className="font-mono text-slate-500 text-[10px]">{p.employee?.employee_code}</span>
+                            </div>
+                          </div>
                         </td>
                         <td className="p-3.5">
                           <span className="text-slate-700 font-medium block text-[11px]">{p.employee?.shift?.shift_name?.split(' ')[0] || 'Shift'}</span>
@@ -1791,8 +1813,28 @@ export const AdminPage: React.FC = () => {
                 <span className="text-[11px] text-slate-500 font-medium">Payment of Bonus Act Compliant</span>
               </div>
 
-              {/* Input Controls Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+              {/* Input Controls Grid (Supports Individual Employee or All Employees) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 text-xs">
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Employee</label>
+                  <select
+                    value={bonusEmployeeId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBonusEmployeeId(val);
+                      loadBonusCalculation(bonusStartMonth, bonusEndMonth, bonusPercentage, bonusIncentive, val);
+                    }}
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-semibold outline-none focus:border-[#1A73C7]"
+                  >
+                    <option value="">All Employees</option>
+                    {employees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name} ({emp.employee_code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div>
                   <label className="block text-slate-600 font-semibold mb-1">From Month & Year</label>
                   <input
@@ -1994,9 +2036,14 @@ export const AdminPage: React.FC = () => {
                   {(bonusData?.employees || []).map((emp: any) => (
                     <tr key={emp.employee_id} className="hover:bg-[#F7F8FA] transition">
                       <td className="p-3.5">
-                        <div className="font-bold text-[#1A1D23]">{emp.name}</div>
-                        <div className="text-[11px] font-mono text-slate-500">
-                          {emp.employee_code} • {emp.department}
+                        <div className="flex items-center space-x-2.5">
+                          <EmployeeAvatar name={emp.name} size="sm" />
+                          <div>
+                            <div className="font-semibold text-slate-800">{emp.name}</div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {emp.employee_code} • {emp.department}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="p-3.5 text-center font-mono font-medium text-slate-600">

@@ -14,6 +14,7 @@ interface CameraViewProps {
 export const CameraView: React.FC<CameraViewProps> = ({
   onFaceCaptured,
   isScanning = true,
+  autoCaptureOnReady = true,
   scanStatus = 'idle',
   matchedEmployeeName = null,
   statusBannerText = null,
@@ -25,10 +26,12 @@ export const CameraView: React.FC<CameraViewProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [detectionState, setDetectionState] = useState<FaceDetectionResult | null>(null);
   const [blinkPrompt, setBlinkPrompt] = useState<'idle' | 'looking' | 'blinking' | 'confirmed'>('idle');
+  const [regCountdown, setRegCountdown] = useState<number | null>(null);
   const previousFrames = useRef<number[][]>([]);
   const eyeHistoryRef = useRef<{ openness: number; time: number }[]>([]);
   const hasCapturedRef = useRef(false);
   const alignedFramesRef = useRef(0);
+  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     let activeStream: MediaStream | null = null;
@@ -64,6 +67,9 @@ export const CameraView: React.FC<CameraViewProps> = ({
     initCamera();
 
     return () => {
+      if (countdownTimerRef.current) {
+        clearInterval(countdownTimerRef.current);
+      }
       if (activeStream) {
         activeStream.getTracks().forEach((track) => track.stop());
       }
@@ -95,6 +101,12 @@ export const CameraView: React.FC<CameraViewProps> = ({
 
       setDetectionState(result);
 
+      // In Registration Mode (autoCaptureOnReady === false), NEVER auto-snap quickly;
+      // let HR/Admin position the employee steadily and trigger the 3-second guided capture.
+      if (!autoCaptureOnReady) {
+        return;
+      }
+
       if (result.lightingStatus !== 'too_dark') {
         alignedFramesRef.current++;
 
@@ -119,8 +131,8 @@ export const CameraView: React.FC<CameraViewProps> = ({
           }
         }
 
-        // Capture when steady in oval (~1 second) or upon natural blink
-        const isSteady = alignedFramesRef.current >= 7;
+        // Kiosk Auto-Capture: steady in oval (~1.2s) or confirmed natural blink
+        const isSteady = alignedFramesRef.current >= 8;
         const didBlink = blinkPrompt === 'confirmed';
 
         if ((isSteady || didBlink) && !hasCapturedRef.current && scanStatus === 'idle') {
@@ -134,69 +146,104 @@ export const CameraView: React.FC<CameraViewProps> = ({
     }, 150);
 
     return () => clearInterval(intervalId);
-  }, [stream, isScanning, scanStatus, blinkPrompt, onFaceCaptured]);
+  }, [stream, isScanning, autoCaptureOnReady, scanStatus, blinkPrompt, onFaceCaptured]);
 
-  const handleManualCapture = () => {
-    if (videoRef.current && canvasRef.current && isScanning && scanStatus === 'idle') {
+  const executeCaptureNow = () => {
+    if (videoRef.current && canvasRef.current) {
       hasCapturedRef.current = true;
       const res = extractFaceBiometrics(videoRef.current, canvasRef.current, previousFrames.current);
       onFaceCaptured(res);
     }
   };
 
-  // Ring & Guidance States (clean, formal wording — zero technical names)
-  let ringClasses = 'border-[#1A73C7] ring-4 ring-[#1A73C7]/40';
-  let badgeClasses = 'bg-[#1A73C7]/90 text-white border-sky-400';
-  let displayMessage = 'Position your face inside the oval';
+  // Manual trigger:
+  // - In Registration mode (autoCaptureOnReady === false): runs a calm 3-2-1 steady countdown before snapping
+  // - In Kiosk mode (autoCaptureOnReady === true): captures immediately
+  const handleManualCapture = () => {
+    if (!videoRef.current || !canvasRef.current || !isScanning || scanStatus !== 'idle') return;
+    if (regCountdown !== null) return;
 
-  if (scanStatus === 'success') {
-    ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60';
-    badgeClasses = 'bg-[#2FA84F] text-white border-emerald-300 shadow-lg';
+    if (!autoCaptureOnReady) {
+      let count = 3;
+      setRegCountdown(count);
+      countdownTimerRef.current = setInterval(() => {
+        count -= 1;
+        if (count > 0) {
+          setRegCountdown(count);
+        } else {
+          if (countdownTimerRef.current) {
+            clearInterval(countdownTimerRef.current);
+            countdownTimerRef.current = null;
+          }
+          setRegCountdown(null);
+          executeCaptureNow();
+        }
+      }, 950);
+      return;
+    }
+
+    executeCaptureNow();
+  };
+
+  // Calm, low-sharpness ring & guidance styles
+  let ringClasses = 'border-sky-500/80 ring-4 ring-sky-500/20';
+  let badgeClasses = 'bg-slate-900/75 text-white border-white/15';
+  let displayMessage = autoCaptureOnReady
+    ? 'Position face inside the oval'
+    : 'Position face steadily, then click Capture Face';
+
+  if (regCountdown !== null) {
+    ringClasses = 'border-emerald-400 ring-4 ring-emerald-400/30';
+    badgeClasses = 'bg-emerald-700/90 text-white border-emerald-300/40';
+    displayMessage = `Hold still — capturing in ${regCountdown}...`;
+  } else if (scanStatus === 'success') {
+    ringClasses = 'border-emerald-500 ring-4 ring-emerald-500/30';
+    badgeClasses = 'bg-emerald-600/95 text-white border-emerald-300/40';
     displayMessage = statusBannerText || (matchedEmployeeName ? `Recorded — ${matchedEmployeeName}` : 'Attendance Recorded');
   } else if (scanStatus === 'cooldown') {
-    ringClasses = 'border-amber-500 ring-6 ring-amber-500/60';
-    badgeClasses = 'bg-amber-600 text-white border-amber-300 shadow-lg';
+    ringClasses = 'border-amber-400 ring-4 ring-amber-400/30';
+    badgeClasses = 'bg-amber-600/95 text-white border-amber-300/40';
     displayMessage = statusBannerText || (matchedEmployeeName ? `Already Punched — ${matchedEmployeeName}` : 'Already Punched');
   } else if (scanStatus === 'failure') {
-    ringClasses = 'border-rose-600 ring-6 ring-rose-600/60';
-    badgeClasses = 'bg-rose-600 text-white border-rose-400 shadow-lg';
+    ringClasses = 'border-rose-500 ring-4 ring-rose-500/30';
+    badgeClasses = 'bg-rose-600/95 text-white border-rose-300/40';
     displayMessage = errorMessage || 'Face not recognized. Please try again.';
   } else if (scanStatus === 'scanning') {
-    ringClasses = 'border-amber-400 ring-6 ring-amber-400/60 animate-pulse';
-    badgeClasses = 'bg-amber-600 text-white border-amber-300';
+    ringClasses = 'border-amber-400 ring-4 ring-amber-400/25 animate-pulse';
+    badgeClasses = 'bg-amber-600/90 text-white border-amber-300/40';
     displayMessage = 'Verifying...';
   } else if (!isScanning) {
-    ringClasses = 'border-slate-400 ring-4 ring-slate-400/40';
-    badgeClasses = 'bg-slate-700/90 text-white border-slate-500';
+    ringClasses = 'border-slate-400/70 ring-4 ring-slate-400/15';
+    badgeClasses = 'bg-slate-800/80 text-white border-white/15';
     displayMessage = 'Preparing for next person...';
   } else if (detectionState?.lightingStatus === 'too_dark') {
-    ringClasses = 'border-amber-500 ring-4 ring-amber-500/50';
-    badgeClasses = 'bg-amber-600 text-white border-amber-400';
-    displayMessage = 'Lighting is low — please face the light';
-  } else if (blinkPrompt === 'confirmed') {
-    ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60';
-    badgeClasses = 'bg-emerald-600 text-white border-emerald-300';
+    ringClasses = 'border-amber-400 ring-4 ring-amber-400/25';
+    badgeClasses = 'bg-amber-700/90 text-white border-amber-300/40';
+    displayMessage = 'Lighting is low — please face a light source';
+  } else if (autoCaptureOnReady && blinkPrompt === 'confirmed') {
+    ringClasses = 'border-emerald-400 ring-4 ring-emerald-400/30';
+    badgeClasses = 'bg-emerald-700/90 text-white border-emerald-300/40';
     displayMessage = 'Hold steady...';
-  } else if (alignedFramesRef.current > 2) {
-    ringClasses = 'border-sky-400 ring-6 ring-sky-400/60';
-    badgeClasses = 'bg-sky-600 text-white border-sky-300';
+  } else if (autoCaptureOnReady && alignedFramesRef.current > 2) {
+    ringClasses = 'border-sky-400 ring-4 ring-sky-400/25';
+    badgeClasses = 'bg-sky-700/85 text-white border-sky-300/30';
     displayMessage = 'Hold steady or blink';
   }
 
   return (
-    <div className="relative w-full max-w-sm sm:max-w-md mx-auto aspect-3/4 sm:aspect-4/3 rounded-3xl overflow-hidden bg-slate-950 border border-slate-800 shadow-xl select-none">
+    <div className="relative w-full max-w-sm sm:max-w-md mx-auto aspect-3/4 sm:aspect-4/3 rounded-3xl overflow-hidden bg-slate-900 border border-slate-200/80 shadow-md select-none">
       <canvas ref={canvasRef} className="hidden" />
 
       {cameraError ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-900 text-slate-100 space-y-3 z-30">
-          <div className="w-12 h-12 rounded-full bg-rose-950/80 border-2 border-rose-500 flex items-center justify-center text-rose-400 font-bold text-xl">
+          <div className="w-12 h-12 rounded-full bg-rose-950/80 border border-rose-500/60 flex items-center justify-center text-rose-300 font-bold text-xl">
             !
           </div>
-          <p className="font-semibold text-sm max-w-xs">{cameraError}</p>
+          <p className="font-medium text-sm max-w-xs">{cameraError}</p>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="px-5 py-2.5 bg-[#1A73C7] hover:bg-[#0F4C81] text-white rounded-xl text-xs font-bold transition shadow-md cursor-pointer active:scale-95"
+            className="px-5 py-2.5 bg-[#1A73C7] hover:bg-[#0F4C81] text-white rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer active:scale-95"
           >
             Retry Camera
           </button>
@@ -211,13 +258,13 @@ export const CameraView: React.FC<CameraViewProps> = ({
             className="w-full h-full object-cover transform scale-x-[-1]"
           />
 
-          <div className="absolute inset-0 bg-black/35 pointer-events-none" />
+          <div className="absolute inset-0 bg-slate-950/25 pointer-events-none" />
 
           {/* Centered Oval Guide */}
           <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center p-4">
             <div className="relative -top-2 z-20 transition-all duration-200" aria-live="polite">
               <div
-                className={`px-4 py-1.5 rounded-full border text-xs sm:text-sm font-semibold shadow-lg backdrop-blur-md transition-all duration-200 ${badgeClasses}`}
+                className={`px-4 py-1.5 rounded-full border text-xs font-medium shadow-sm backdrop-blur-md transition-all duration-200 ${badgeClasses}`}
               >
                 <span>{displayMessage}</span>
               </div>
@@ -225,63 +272,46 @@ export const CameraView: React.FC<CameraViewProps> = ({
 
             <div
               onClick={handleManualCapture}
-              className={`w-60 h-76 sm:w-68 sm:h-84 rounded-[50%] border-4 transition-all duration-300 relative flex flex-col items-center justify-between p-4 pointer-events-auto cursor-pointer ${ringClasses}`}
-              style={{
-                boxShadow:
-                  scanStatus === 'success'
-                    ? '0 0 40px rgba(47, 168, 79, 0.65)'
-                    : scanStatus === 'cooldown'
-                    ? '0 0 35px rgba(245, 158, 11, 0.65)'
-                    : scanStatus === 'failure'
-                    ? '0 0 40px rgba(225, 29, 72, 0.65)'
-                    : scanStatus === 'scanning'
-                    ? '0 0 30px rgba(245, 158, 11, 0.6)'
-                    : '0 0 22px rgba(26, 115, 199, 0.45)',
-              }}
+              className={`w-56 h-72 sm:w-64 sm:h-80 rounded-[50%] border-[3px] transition-all duration-300 relative flex flex-col items-center justify-center p-4 pointer-events-auto cursor-pointer ${ringClasses}`}
             >
-              <div className="absolute top-4 left-1/2 -translate-x-1/2 w-6 h-0.5 bg-white/35 rounded-full" />
-              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-6 h-0.5 bg-white/35 rounded-full" />
-              <div className="absolute left-4 top-1/2 -translate-y-1/2 w-0.5 h-6 bg-white/35 rounded-full" />
-              <div className="absolute right-4 top-1/2 -translate-y-1/2 w-0.5 h-6 bg-white/35 rounded-full" />
+              <div className="absolute top-4 left-1/2 -translate-x-1/2 w-5 h-0.5 bg-white/30 rounded-full" />
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-5 h-0.5 bg-white/30 rounded-full" />
+              <div className="absolute left-4 top-1/2 -translate-y-1/2 w-0.5 h-5 bg-white/30 rounded-full" />
+              <div className="absolute right-4 top-1/2 -translate-y-1/2 w-0.5 h-5 bg-white/30 rounded-full" />
 
-              <div className="mt-1">
-                <span className="text-[11px] font-medium px-3 py-1 rounded-full bg-black/55 backdrop-blur-md text-white/90 border border-white/15">
-                  {scanStatus === 'success'
-                    ? 'Confirmed'
-                    : scanStatus === 'cooldown'
-                    ? 'Already Recorded'
-                    : scanStatus === 'failure'
-                    ? 'Try Again'
-                    : scanStatus === 'scanning'
-                    ? 'Please Wait'
-                    : 'Align Face'}
-                </span>
-              </div>
-
-              <div className="mb-1" />
+              {/* Calm 3-2-1 countdown overlay during face registration */}
+              {regCountdown !== null && (
+                <div className="w-16 h-16 rounded-full bg-slate-900/75 border border-white/30 backdrop-blur-md flex items-center justify-center text-white text-3xl font-bold shadow-lg">
+                  {regCountdown}
+                </div>
+              )}
             </div>
           </div>
 
           {/* Bottom Controls */}
-          <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between px-4 py-2 bg-slate-900/85 backdrop-blur-md rounded-2xl border border-slate-800 shadow-lg text-xs">
+          <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between px-4 py-2 bg-slate-900/80 backdrop-blur-md rounded-2xl border border-white/10 shadow-sm text-xs">
             <div className="flex items-center space-x-2">
               <span
-                className={`w-2.5 h-2.5 rounded-full ${
-                  scanStatus === 'success'
-                    ? 'bg-[#2FA84F]'
+                className={`w-2 h-2 rounded-full ${
+                  regCountdown !== null
+                    ? 'bg-emerald-400 animate-ping'
+                    : scanStatus === 'success'
+                    ? 'bg-emerald-400'
                     : scanStatus === 'cooldown'
                     ? 'bg-amber-400'
                     : scanStatus === 'failure'
-                    ? 'bg-rose-500'
+                    ? 'bg-rose-400'
                     : scanStatus === 'scanning'
                     ? 'bg-amber-400 animate-ping'
                     : isScanning
-                    ? 'bg-[#1A73C7]'
+                    ? 'bg-sky-400'
                     : 'bg-slate-400'
                 }`}
               />
               <span className="text-slate-200 font-medium text-[11px]">
-                {scanStatus === 'success'
+                {regCountdown !== null
+                  ? `Hold still (${regCountdown}s)`
+                  : scanStatus === 'success'
                   ? 'Attendance recorded'
                   : scanStatus === 'cooldown'
                   ? 'Already recorded'
@@ -290,7 +320,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
                   : scanStatus === 'failure'
                   ? 'Please try again'
                   : isScanning
-                  ? 'Ready'
+                  ? (autoCaptureOnReady ? 'Ready' : 'Align face steadily')
                   : 'Please wait...'}
               </span>
             </div>
@@ -298,10 +328,16 @@ export const CameraView: React.FC<CameraViewProps> = ({
             <button
               type="button"
               onClick={handleManualCapture}
-              disabled={!isScanning || scanStatus === 'scanning' || scanStatus === 'success' || scanStatus === 'cooldown'}
-              className="px-3.5 py-1.5 bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-40 text-white rounded-xl font-semibold text-xs transition cursor-pointer shadow-sm active:scale-95"
+              disabled={
+                !isScanning ||
+                regCountdown !== null ||
+                scanStatus === 'scanning' ||
+                scanStatus === 'success' ||
+                scanStatus === 'cooldown'
+              }
+              className="px-3.5 py-1.5 bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-40 text-white rounded-xl font-semibold text-xs transition cursor-pointer shadow-2xs active:scale-95"
             >
-              Tap to Punch
+              {autoCaptureOnReady ? 'Tap to Punch' : (regCountdown !== null ? `Capturing (${regCountdown})...` : 'Capture Face')}
             </button>
           </div>
         </>

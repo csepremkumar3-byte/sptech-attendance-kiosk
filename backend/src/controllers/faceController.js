@@ -61,8 +61,8 @@ export async function verifyFace(req, res) {
       });
     }
 
-    // 2. Search face collection
-    const rekMatch = await searchEmployeeFace(image, 80);
+    // 2. Search face collection (strict 92% threshold)
+    const rekMatch = await searchEmployeeFace(image, 92);
 
     if (!rekMatch.matched || rekMatch.employeeId !== employee.id) {
       await FaceVerificationLog.create({
@@ -142,10 +142,10 @@ export async function identifyAndPunch(req, res) {
       return res.status(500).json({ success: false, message: 'Face verification service is temporarily unavailable.' });
     }
 
-    // 1. Search employee face in collection
+    // 1. Search employee face in collection (strict 92% threshold + ambiguity guard)
     let rekMatch;
     try {
-      rekMatch = await searchEmployeeFace(image, 80);
+      rekMatch = await searchEmployeeFace(image, 92);
     } catch (rekErr) {
       console.error('Face search error:', rekErr.message);
       return res.status(400).json({
@@ -163,6 +163,8 @@ export async function identifyAndPunch(req, res) {
           liveness_score: livenessScore ? parseFloat(livenessScore) : 0.85,
           failure_reason: rekMatch?.noFaceDetected
             ? 'No face detected'
+            : rekMatch?.ambiguous
+            ? 'Ambiguous match rejected for security'
             : 'Face not recognized'
         });
       } catch (logErr) {
@@ -173,7 +175,9 @@ export async function identifyAndPunch(req, res) {
         success: true,
         matched: false,
         similarity: rekMatch?.similarity ? rekMatch.similarity / 100 : 0,
-        message: rekMatch?.noFaceDetected
+        message: rekMatch?.ambiguous
+          ? rekMatch.message
+          : rekMatch?.noFaceDetected
           ? 'No face detected. Please position your face inside the oval.'
           : 'Face not recognized. Please try again or contact your Administrator.'
       });

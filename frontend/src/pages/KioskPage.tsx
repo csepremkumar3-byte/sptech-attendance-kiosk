@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import confetti from 'canvas-confetti';
-import { CheckCircle2, Clock, AlertCircle, UserCheck, Camera, LogOut, Lock, User } from 'lucide-react';
+import { CheckCircle2, Clock, AlertCircle, Camera, LogOut, Lock, User } from 'lucide-react';
 import { CameraView } from '../camera/CameraView';
+import { EmployeeAvatar } from '../components/EmployeeAvatar';
 import { FaceDetectionResult } from '../face-ai/faceEngine';
 import { apiRequest } from '../services/api';
 import { syncOfflinePunchesWithServer, getPendingOfflinePunches } from '../pwa/offlineDb';
@@ -454,32 +455,16 @@ export const KioskPage: React.FC = () => {
             className="w-full max-w-md mx-auto bg-white border border-[#E4E7EB] rounded-3xl p-6 sm:p-7 shadow-md text-center space-y-5 animate-in fade-in zoom-in-95 duration-200"
           >
             <div className="flex flex-col items-center space-y-3">
-              {punchResult.employee?.profile_photo ? (
-                <div className="relative">
-                  <img
-                    src={punchResult.employee.profile_photo}
-                    alt={punchResult.employee.name}
-                    className={`w-20 h-20 rounded-2xl object-cover border-2 shadow-sm ${
-                      punchResult.alreadyPunched ? 'border-amber-400' : 'border-[#2FA84F]'
-                    }`}
-                  />
-                  <span
-                    className={`absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-full text-white flex items-center justify-center shadow-xs ${
-                      punchResult.alreadyPunched ? 'bg-amber-500' : 'bg-[#2FA84F]'
-                    }`}
-                  >
-                    {punchResult.alreadyPunched ? <Clock className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
-                  </span>
-                </div>
-              ) : (
-                <div
-                  className={`w-16 h-16 rounded-full text-white flex items-center justify-center shadow-md ${
+              <div className="relative">
+                <EmployeeAvatar name={punchResult.employee?.name} size="lg" />
+                <span
+                  className={`absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-full text-white flex items-center justify-center shadow-xs ${
                     punchResult.alreadyPunched ? 'bg-amber-500' : 'bg-[#2FA84F]'
                   }`}
                 >
-                  {punchResult.alreadyPunched ? <Clock className="w-8 h-8" /> : <UserCheck className="w-8 h-8" />}
-                </div>
-              )}
+                  {punchResult.alreadyPunched ? <Clock className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
+                </span>
+              </div>
 
               <div className="space-y-1">
                 <span

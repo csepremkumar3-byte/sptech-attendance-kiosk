@@ -1,15 +1,6 @@
 import React, { useState } from 'react';
-import {
-  Calendar as CalendarIcon,
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  CheckCircle2,
-  AlertTriangle,
-  FileText,
-  User,
-  Info
-} from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { EmployeeAvatar } from './EmployeeAvatar';
 
 export interface DailyAttendanceRecord {
   id?: number;
@@ -18,12 +9,26 @@ export interface DailyAttendanceRecord {
   lunch_out?: string | null;
   lunch_in?: string | null;
   evening_out?: string | null;
+  morning_in_punch?: string | null;
+  lunch_out_punch?: string | null;
+  lunch_in_punch?: string | null;
+  evening_out_punch?: string | null;
   hours_worked?: number | null;
   ot_hours?: number | null;
-  daily_status?: 'PRESENT' | 'LATE' | 'HALF_DAY' | 'OVERTIME' | 'ABSENT' | 'ON_LEAVE' | 'REST_DAY' | string;
+  permission_hours?: number | null;
+  office_slip_hours?: number | null;
+  office_slip_no?: string | null;
+  shortfall_hours?: number | null;
+  outside_hours?: number | null;
+  outside_intervals?: Array<{ outTime: string; inTime: string; durationHours: number }>;
+  monthly_permissions_used?: number;
+  daily_status?: 'PRESENT' | 'LATE' | 'HALF_DAY' | 'OVERTIME' | 'ABSENT' | 'ON_LEAVE' | 'LEAVE' | 'REST_DAY' | string;
+  is_overridden?: boolean;
   is_manual_override?: boolean;
+  override_reason?: string;
   kiosk_name?: string;
   notes?: string;
+  employee?: any;
 }
 
 interface AttendanceHeatmapProps {
@@ -40,6 +45,22 @@ interface AttendanceHeatmapProps {
   onSelectDay?: (date: string, record?: DailyAttendanceRecord) => void;
 }
 
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+const LEGENDS = [
+  { key: 'present', label: 'Present (8h)', swatch: 'bg-emerald-100 border-emerald-300' },
+  { key: 'ot', label: 'Overtime (>8h)', swatch: 'bg-sky-100 border-sky-300' },
+  { key: 'permission', label: 'Permission (1h)', swatch: 'bg-teal-100 border-teal-300' },
+  { key: 'slip', label: 'Office Slip', swatch: 'bg-indigo-100 border-indigo-300' },
+  { key: 'late', label: 'Late', swatch: 'bg-amber-100 border-amber-300' },
+  { key: 'shortfall', label: 'Shortfall (<8h)', swatch: 'bg-orange-100 border-orange-300' },
+  { key: 'halfday', label: 'Half Day', swatch: 'bg-cyan-100 border-cyan-300' },
+  { key: 'leave', label: 'Leave', swatch: 'bg-violet-100 border-violet-300' },
+  { key: 'absent', label: 'Absent', swatch: 'bg-rose-100 border-rose-300' },
+  { key: 'weeklyoff', label: 'Weekly Off (Sun)', swatch: 'bg-slate-100 border-slate-200' },
+  { key: 'upcoming', label: 'Upcoming', swatch: 'bg-slate-50 border-slate-200/70' },
+];
+
 export const AttendanceHeatmap: React.FC<AttendanceHeatmapProps> = ({
   employee,
   month,
@@ -47,140 +68,156 @@ export const AttendanceHeatmap: React.FC<AttendanceHeatmapProps> = ({
   onMonthChange,
   onSelectDay,
 }) => {
-  const [hoveredDay, setHoveredDay] = useState<{
-    date: string;
-    dayNum: number;
-    record?: DailyAttendanceRecord;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [selectedHover, setSelectedHover] = useState<DailyAttendanceRecord | null>(null);
 
-  // Parse Year and Month
   const [yearStr, monthStr] = month.split('-');
   const year = parseInt(yearStr, 10);
-  const monthIndex = parseInt(monthStr, 10) - 1; // 0-indexed
+  const monthIndex = parseInt(monthStr, 10) - 1;
 
-  // Month date computations
   const firstDayOfMonth = new Date(year, monthIndex, 1);
   const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
   const monthName = firstDayOfMonth.toLocaleString('en-US', { month: 'long', year: 'numeric' });
 
-  // Map attendances by Date string: 'YYYY-MM-DD'
   const attendanceMap = new Map<string, DailyAttendanceRecord>();
   attendances.forEach((att) => {
     attendanceMap.set(att.date, att);
   });
 
-  // Calculate Monthly Summary Stats
+  // Monthly Summary Totals across all fields
   let totalHours = 0;
   let totalOt = 0;
+  let totalShortfall = 0;
+  let totalSlipHours = 0;
+  let slipDaysCount = 0;
+  let permUsedCount = 0;
   let presentDays = 0;
   let lateDays = 0;
   let halfDays = 0;
   let leaveDays = 0;
   let absentDays = 0;
 
+  const todayMidnight = new Date();
+  todayMidnight.setHours(0, 0, 0, 0);
+
   for (let d = 1; d <= daysInMonth; d++) {
     const dateStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     const rec = attendanceMap.get(dateStr);
-    const dayOfWeek = new Date(year, monthIndex, d).getDay(); // 0 is Sunday
+    const cellDate = new Date(year, monthIndex, d);
+    const isSunday = cellDate.getDay() === 0;
 
     if (rec) {
       if (rec.hours_worked) totalHours += Number(rec.hours_worked);
       if (rec.ot_hours) totalOt += Number(rec.ot_hours);
+      if (rec.shortfall_hours) totalShortfall += Number(rec.shortfall_hours);
+      if (Number(rec.office_slip_hours) > 0) {
+        totalSlipHours += Number(rec.office_slip_hours);
+        slipDaysCount++;
+      }
+      if (Number(rec.permission_hours) > 0) permUsedCount++;
 
       const status = rec.daily_status?.toUpperCase();
       if (status === 'PRESENT' || status === 'OVERTIME') presentDays++;
-      else if (status === 'LATE') lateDays++;
-      else if (status === 'HALF_DAY') halfDays++;
+      else if (status === 'LATE') {
+        presentDays++;
+        lateDays++;
+      } else if (status === 'HALF_DAY') halfDays++;
       else if (status === 'ON_LEAVE' || status === 'LEAVE') leaveDays++;
       else if (status === 'ABSENT') absentDays++;
-    } else {
-      // Past day with no record on a weekday (Mon-Sat)
-      const isPast = new Date(year, monthIndex, d) < new Date(new Date().setHours(0, 0, 0, 0));
-      if (isPast && dayOfWeek !== 0) {
-        absentDays++;
-      }
+    } else if (cellDate < todayMidnight && !isSunday) {
+      absentDays++;
     }
   }
 
-  // Build GitHub-style Matrix (7 rows for Mon-Sun, cols for Weeks)
-  // Day of week: 0 = Mon, 1 = Tue, ..., 6 = Sun (ISO-like)
-  const daysOfWeekLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  // Standard landscape 7-column calendar layout (Mon -> Sun)
+  const startDayOffset = (firstDayOfMonth.getDay() + 6) % 7; // 0 = Mon, ..., 6 = Sun
+  const totalSlots = Math.ceil((startDayOffset + daysInMonth) / 7) * 7;
 
-  // Determine starting offset (0 = Mon, ..., 6 = Sun)
-  const startDay = (firstDayOfMonth.getDay() + 6) % 7;
-
-  // Total calendar slots (weeks * 7)
-  const totalSlots = Math.ceil((startDay + daysInMonth) / 7) * 7;
-  const numWeeks = totalSlots / 7;
-
-  // Color Classifier
-  const getCellColor = (record?: DailyAttendanceRecord, isCurrentOrPast?: boolean, isSunday?: boolean) => {
+  const classifyDayStyle = (
+    record?: DailyAttendanceRecord,
+    isPastOrToday?: boolean,
+    isSunday?: boolean
+  ) => {
     if (!record) {
-      if (!isCurrentOrPast) return 'bg-[#F0F2F5] border-[#E4E7EB] opacity-40'; // Future
-      if (isSunday) return 'bg-[#F7F8FA] border-[#E4E7EB]'; // Rest day
-      return 'bg-rose-50 border-rose-200 text-rose-600'; // Unmarked absent
+      if (!isPastOrToday) {
+        return {
+          tile: 'bg-slate-50/70 border-slate-200/70 text-slate-400',
+          statusText: '',
+        };
+      }
+      if (isSunday) {
+        return {
+          tile: 'bg-slate-100/80 border-slate-200 text-slate-500',
+          statusText: 'Weekly Off',
+        };
+      }
+      return {
+        tile: 'bg-rose-50/80 border-rose-200/80 text-rose-700',
+        statusText: 'Absent',
+      };
     }
 
-    const status = record.daily_status?.toUpperCase();
-    const hours = Number(record.hours_worked || 0);
+    const status = (record.daily_status || 'PRESENT').toUpperCase();
+    const ot = Number(record.ot_hours || 0);
+    const perm = Number(record.permission_hours || 0);
+    const slip = Number(record.office_slip_hours || 0);
+    const shortfall = Number(record.shortfall_hours || 0);
 
-    if (status === 'OVERTIME' || hours >= 8.5) {
-      return 'bg-[#16A34A] border-[#15803D] text-white'; // Deep green (8h+ / Overtime)
+    if (status === 'ABSENT') {
+      return { tile: 'bg-rose-50 border-rose-200 text-rose-800', statusText: 'Absent' };
     }
-    if (status === 'PRESENT' || hours >= 7.5) {
-      return 'bg-[#2FA84F] border-[#23863E] text-white'; // SPTech Accent green
+    if (status === 'LEAVE' || status === 'ON_LEAVE') {
+      return { tile: 'bg-violet-50 border-violet-200 text-violet-800', statusText: 'Leave' };
+    }
+    if (status === 'HALF_DAY') {
+      return { tile: 'bg-cyan-50 border-cyan-200 text-cyan-800', statusText: 'Half Day' };
+    }
+    if (ot > 0 || status === 'OVERTIME') {
+      return { tile: 'bg-sky-50 border-sky-200 text-sky-900', statusText: 'Overtime' };
+    }
+    if (slip > 0) {
+      return { tile: 'bg-indigo-50 border-indigo-200 text-indigo-900', statusText: 'Office Slip' };
+    }
+    if (perm > 0) {
+      return { tile: 'bg-teal-50 border-teal-200 text-teal-900', statusText: 'Permission' };
     }
     if (status === 'LATE') {
-      return 'bg-[#F59E0B] border-[#D97706] text-white'; // Amber late
+      return { tile: 'bg-amber-50 border-amber-200 text-amber-900', statusText: 'Late' };
     }
-    if (status === 'HALF_DAY' || (hours > 0 && hours < 6)) {
-      return 'bg-[#38BDF8] border-[#0284C7] text-white'; // Sky blue half day
+    if (shortfall > 0) {
+      return { tile: 'bg-orange-50 border-orange-200 text-orange-900', statusText: 'Shortfall' };
     }
-    if (status === 'ON_LEAVE' || status === 'LEAVE') {
-      return 'bg-[#A855F7] border-[#7E22CE] text-white'; // Purple leave
-    }
-    if (status === 'ABSENT') {
-      return 'bg-[#EF4444] border-[#DC2626] text-white'; // Red absent
-    }
-
-    return 'bg-[#2FA84F] border-[#23863E] text-white';
+    return { tile: 'bg-emerald-50/85 border-emerald-200 text-emerald-900', statusText: 'Present' };
   };
 
   const handlePrevMonth = () => {
     if (!onMonthChange) return;
     const prev = new Date(year, monthIndex - 1, 1);
-    const mStr = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
-    onMonthChange(mStr);
+    onMonthChange(`${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`);
   };
 
   const handleNextMonth = () => {
     if (!onMonthChange) return;
     const next = new Date(year, monthIndex + 1, 1);
-    const mStr = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`;
-    onMonthChange(mStr);
+    onMonthChange(`${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`);
   };
 
   return (
-    <div className="bg-white border border-[#E4E7EB] rounded-2xl p-5 shadow-2xs space-y-4">
+    <div className="w-full bg-white border border-[#E5E9F0] rounded-2xl p-4 sm:p-6 shadow-2xs space-y-5">
       {/* Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E4E7EB]">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E5E9F0]">
         <div className="flex items-center space-x-3">
-          <div className="w-10 h-10 rounded-xl bg-[#1A73C7]/10 border border-[#1A73C7]/20 flex items-center justify-center text-[#1A73C7]">
-            <CalendarIcon className="w-5 h-5" />
-          </div>
+          <EmployeeAvatar name={employee.name} size="md" />
           <div>
-            <div className="flex items-center space-x-2">
-              <h3 className="text-sm font-bold text-[#1A1D23]">{employee.name}</h3>
-              <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold border border-[#E4E7EB]">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-bold text-slate-800">{employee.name}</h3>
+              <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-semibold border border-[#E5E9F0]">
                 {employee.employee_code}
               </span>
               {employee.department && (
-                <span className="text-xs text-slate-500">• {employee.department}</span>
+                <span className="text-xs text-slate-500">{employee.department}</span>
               )}
             </div>
-            <p className="text-xs text-slate-500">Monthly Attendance Activity Heatmap</p>
+            <p className="text-xs text-slate-500">Monthly Attendance Overview — Click any recorded day to manage slips, permissions, or overrides</p>
           </div>
         </div>
 
@@ -189,18 +226,18 @@ export const AttendanceHeatmap: React.FC<AttendanceHeatmapProps> = ({
           <button
             type="button"
             onClick={handlePrevMonth}
-            className="p-1.5 rounded-lg border border-[#E4E7EB] hover:bg-[#F7F8FA] text-slate-600 transition"
+            className="p-2 rounded-xl border border-[#E5E9F0] hover:bg-slate-50 text-slate-600 transition cursor-pointer"
             title="Previous Month"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
-          <span className="text-xs font-bold text-[#0F4C81] px-2 min-w-[130px] text-center">
+          <span className="text-xs font-bold text-slate-700 px-3 min-w-[140px] text-center">
             {monthName}
           </span>
           <button
             type="button"
             onClick={handleNextMonth}
-            className="p-1.5 rounded-lg border border-[#E4E7EB] hover:bg-[#F7F8FA] text-slate-600 transition"
+            className="p-2 rounded-xl border border-[#E5E9F0] hover:bg-slate-50 text-slate-600 transition cursor-pointer"
             title="Next Month"
           >
             <ChevronRight className="w-4 h-4" />
@@ -208,218 +245,187 @@ export const AttendanceHeatmap: React.FC<AttendanceHeatmapProps> = ({
         </div>
       </div>
 
-      {/* Summary Metrics Bar */}
-      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
-        <div className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E4E7EB]">
-          <span className="text-[11px] text-slate-500 font-medium block">Days Present</span>
-          <span className="text-base font-bold text-[#2FA84F]">
-            {presentDays} <span className="text-xs font-normal text-slate-400">/ {daysInMonth}</span>
+      {/* Full-Width Summary Metrics Row */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
+        <div className="p-3 rounded-xl bg-slate-50/80 border border-[#E5E9F0]">
+          <span className="text-[11px] text-slate-500 block">Present Days</span>
+          <span className="text-base font-bold text-emerald-700">
+            {presentDays} <span className="text-[11px] font-normal text-slate-400">/ {daysInMonth}</span>
           </span>
         </div>
-        <div className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E4E7EB]">
-          <span className="text-[11px] text-slate-500 font-medium block">Total Hours</span>
-          <span className="text-base font-bold text-[#0F4C81]">{totalHours.toFixed(1)}h</span>
+        <div className="p-3 rounded-xl bg-slate-50/80 border border-[#E5E9F0]">
+          <span className="text-[11px] text-slate-500 block">Worked Hours</span>
+          <span className="text-base font-bold text-slate-800">{totalHours.toFixed(1)}h</span>
         </div>
-        <div className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E4E7EB]">
-          <span className="text-[11px] text-slate-500 font-medium block">Overtime (OT)</span>
-          <span className="text-base font-bold text-[#16A34A]">{totalOt.toFixed(1)}h</span>
+        <div className="p-3 rounded-xl bg-slate-50/80 border border-[#E5E9F0]">
+          <span className="text-[11px] text-slate-500 block">Overtime (1×)</span>
+          <span className="text-base font-bold text-sky-700">{totalOt.toFixed(1)}h</span>
         </div>
-        <div className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E4E7EB]">
-          <span className="text-[11px] text-slate-500 font-medium block">Late Punches</span>
-          <span className="text-base font-bold text-[#F59E0B]">{lateDays}</span>
+        <div className="p-3 rounded-xl bg-slate-50/80 border border-[#E5E9F0]">
+          <span className="text-[11px] text-slate-500 block">Permissions</span>
+          <span className="text-base font-bold text-teal-700">{permUsedCount} / 2</span>
         </div>
-        <div className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E4E7EB]">
-          <span className="text-[11px] text-slate-500 font-medium block">Half Days</span>
-          <span className="text-base font-bold text-[#38BDF8]">{halfDays}</span>
+        <div className="p-3 rounded-xl bg-slate-50/80 border border-[#E5E9F0]">
+          <span className="text-[11px] text-slate-500 block">Office Slips</span>
+          <span className="text-base font-bold text-indigo-700">
+            {slipDaysCount} <span className="text-[11px] font-normal text-slate-500">({totalSlipHours.toFixed(1)}h)</span>
+          </span>
         </div>
-        <div className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E4E7EB]">
-          <span className="text-[11px] text-slate-500 font-medium block">Leaves / Absent</span>
-          <span className="text-base font-bold text-slate-700">
-            {leaveDays} <span className="text-xs text-slate-400">lv</span> / {absentDays} <span className="text-xs text-rose-500">ab</span>
+        <div className="p-3 rounded-xl bg-slate-50/80 border border-[#E5E9F0]">
+          <span className="text-[11px] text-slate-500 block">Shortfall</span>
+          <span className="text-base font-bold text-orange-700">{totalShortfall.toFixed(1)}h</span>
+        </div>
+        <div className="p-3 rounded-xl bg-slate-50/80 border border-[#E5E9F0]">
+          <span className="text-[11px] text-slate-500 block">Late / Leave / Abs</span>
+          <span className="text-sm font-bold text-slate-700">
+            {lateDays}L · {leaveDays}Lv · {absentDays}Ab
           </span>
         </div>
       </div>
 
-      {/* GitHub-Style Contribution Heatmap Matrix */}
-      <div className="relative overflow-x-auto pt-2 pb-1">
-        <div className="min-w-[500px]">
-          {/* Week Column Labels */}
-          <div className="flex mb-1 ml-10 text-[10px] font-semibold text-slate-400">
-            {Array.from({ length: numWeeks }).map((_, wIdx) => (
-              <div key={wIdx} className="w-10 text-center">
-                W{wIdx + 1}
-              </div>
-            ))}
+      {/* Complete Legends Bar Reflecting All Attendance Fields */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-2.5 rounded-xl bg-slate-50/70 border border-[#E5E9F0] text-[11px] text-slate-600">
+        <span className="font-semibold text-slate-500 uppercase tracking-wider text-[10px]">Legend:</span>
+        {LEGENDS.map((item) => (
+          <div key={item.key} className="inline-flex items-center space-x-1.5">
+            <span className={`w-3 h-3 rounded border ${item.swatch}`} />
+            <span>{item.label}</span>
           </div>
+        ))}
+      </div>
 
-          {/* 7 Rows for Days of Week */}
-          <div className="space-y-1">
-            {daysOfWeekLabels.map((dayLabel, rIdx) => (
-              <div key={dayLabel} className="flex items-center">
-                {/* Row Header */}
-                <div className="w-10 text-[11px] font-semibold text-slate-500 shrink-0">
-                  {dayLabel}
-                </div>
-
-                {/* Week Cells */}
-                <div className="flex space-x-1">
-                  {Array.from({ length: numWeeks }).map((_, wIdx) => {
-                    const slotIndex = wIdx * 7 + rIdx;
-                    const dayNum = slotIndex - startDay + 1;
-                    const isValidDay = dayNum >= 1 && dayNum <= daysInMonth;
-
-                    if (!isValidDay) {
-                      return (
-                        <div
-                          key={wIdx}
-                          className="w-9 h-9 rounded-lg border border-transparent bg-transparent"
-                        />
-                      );
-                    }
-
-                    const dateStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
-                    const record = attendanceMap.get(dateStr);
-                    const cellDate = new Date(year, monthIndex, dayNum);
-                    const today = new Date();
-                    today.setHours(0, 0, 0, 0);
-                    const isCurrentOrPast = cellDate <= today;
-                    const isToday = cellDate.getTime() === today.getTime();
-                    const isSunday = rIdx === 6;
-
-                    const colorClass = getCellColor(record, isCurrentOrPast, isSunday);
-
-                    return (
-                      <div
-                        key={wIdx}
-                        onClick={() => onSelectDay && onSelectDay(dateStr, record)}
-                        onMouseEnter={(e) => {
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          setHoveredDay({
-                            date: dateStr,
-                            dayNum,
-                            record,
-                            x: rect.left + rect.width / 2,
-                            y: rect.top,
-                          });
-                        }}
-                        onMouseLeave={() => setHoveredDay(null)}
-                        className={`w-9 h-9 rounded-lg border flex flex-col items-center justify-center font-mono text-[11px] font-bold cursor-pointer transition-transform hover:scale-110 hover:z-20 relative select-none shadow-2xs ${colorClass} ${
-                          isToday ? 'ring-2 ring-[#1A73C7] ring-offset-1' : ''
-                        }`}
-                      >
-                        <span>{dayNum}</span>
-                        {record?.hours_worked && (
-                          <span className="text-[8px] font-normal opacity-90 leading-none">
-                            {Number(record.hours_worked).toFixed(0)}h
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Floating Tooltip */}
-        {hoveredDay && (
-          <div
-            className="fixed z-50 pointer-events-none transform -translate-x-1/2 -translate-y-full -mt-2 bg-[#1A1D23] text-white p-3 rounded-xl shadow-xl text-xs space-y-1.5 w-60 animate-in fade-in zoom-in-95 duration-100"
-            style={{ left: hoveredDay.x, top: hoveredDay.y }}
-          >
-            <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
-              <span className="font-bold text-white">
-                {new Date(hoveredDay.date).toLocaleDateString('en-US', {
-                  weekday: 'short',
-                  month: 'short',
-                  day: 'numeric',
-                })}
-              </span>
-              <span
-                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                  hoveredDay.record?.daily_status === 'PRESENT'
-                    ? 'bg-emerald-500/20 text-emerald-400'
-                    : hoveredDay.record?.daily_status === 'LATE'
-                    ? 'bg-amber-500/20 text-amber-400'
-                    : hoveredDay.record?.daily_status === 'HALF_DAY'
-                    ? 'bg-sky-500/20 text-sky-400'
-                    : hoveredDay.record?.daily_status === 'ON_LEAVE'
-                    ? 'bg-purple-500/20 text-purple-400'
-                    : 'bg-rose-500/20 text-rose-400'
+      {/* Full Landscape Left-to-Right 7-Column Calendar Heatmap */}
+      <div className="w-full overflow-x-auto">
+        <div className="min-w-[640px] w-full space-y-2">
+          {/* Weekday Headers */}
+          <div className="grid grid-cols-7 gap-2">
+            {WEEKDAYS.map((day, idx) => (
+              <div
+                key={day}
+                className={`text-center text-[11px] font-semibold uppercase tracking-wider py-1.5 rounded-lg ${
+                  idx === 6 ? 'text-slate-400 bg-slate-50' : 'text-slate-600 bg-slate-50/80'
                 }`}
               >
-                {hoveredDay.record?.daily_status || 'NOT RECORDED'}
-              </span>
-            </div>
-
-            {hoveredDay.record ? (
-              <div className="space-y-1 text-[11px] text-slate-300">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Total Worked:</span>
-                  <span className="font-bold text-white">
-                    {hoveredDay.record.hours_worked || 0} hrs
-                    {hoveredDay.record.ot_hours ? ` (${hoveredDay.record.ot_hours}h OT)` : ''}
-                  </span>
-                </div>
-                <div className="flex justify-between font-mono text-[10px]">
-                  <span className="text-slate-400">In / Out:</span>
-                  <span>
-                    {hoveredDay.record.morning_in ? hoveredDay.record.morning_in.slice(0, 5) : '--:--'} →{' '}
-                    {hoveredDay.record.evening_out ? hoveredDay.record.evening_out.slice(0, 5) : '--:--'}
-                  </span>
-                </div>
-                {hoveredDay.record.lunch_out && (
-                  <div className="flex justify-between font-mono text-[10px]">
-                    <span className="text-slate-400">Lunch Break:</span>
-                    <span>
-                      {hoveredDay.record.lunch_out.slice(0, 5)} - {hoveredDay.record.lunch_in ? hoveredDay.record.lunch_in.slice(0, 5) : '--:--'}
-                    </span>
-                  </div>
-                )}
-                {hoveredDay.record.is_manual_override && (
-                  <div className="text-[10px] text-amber-300 italic">
-                    * Admin Override Applied
-                  </div>
-                )}
+                {day}
               </div>
-            ) : (
-              <p className="text-[11px] text-slate-400">No attendance registered for this day.</p>
-            )}
+            ))}
           </div>
-        )}
-      </div>
 
-      {/* Color Code Legend */}
-      <div className="flex flex-wrap items-center justify-between text-xs pt-3 border-t border-[#E4E7EB] text-slate-500 gap-2">
-        <span className="text-[11px] font-semibold text-slate-600">Activity Levels:</span>
-        <div className="flex flex-wrap items-center gap-3 text-[11px]">
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3.5 h-3.5 rounded bg-[#16A34A] border border-[#15803D]" />
-            <span>Full Shift (8h+)</span>
-          </div>
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3.5 h-3.5 rounded bg-[#2FA84F] border border-[#23863E]" />
-            <span>Standard Present</span>
-          </div>
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3.5 h-3.5 rounded bg-[#F59E0B] border border-[#D97706]" />
-            <span>Late Arrival</span>
-          </div>
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3.5 h-3.5 rounded bg-[#38BDF8] border border-[#0284C7]" />
-            <span>Half Day</span>
-          </div>
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3.5 h-3.5 rounded bg-[#A855F7] border border-[#7E22CE]" />
-            <span>Leave</span>
-          </div>
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3.5 h-3.5 rounded bg-rose-100 border border-rose-300 text-rose-600" />
-            <span>Absent</span>
+          {/* Calendar Day Tiles (Full Width Left to Right) */}
+          <div className="grid grid-cols-7 gap-2">
+            {Array.from({ length: totalSlots }).map((_, slotIdx) => {
+              const dayNum = slotIdx - startDayOffset + 1;
+              if (dayNum < 1 || dayNum > daysInMonth) {
+                return (
+                  <div
+                    key={`empty-${slotIdx}`}
+                    className="min-h-[92px] rounded-xl bg-slate-50/30 border border-transparent"
+                  />
+                );
+              }
+
+              const dateStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+              const record = attendanceMap.get(dateStr);
+              const cellDate = new Date(year, monthIndex, dayNum);
+              const isPastOrToday = cellDate <= todayMidnight;
+              const isToday = cellDate.getTime() === todayMidnight.getTime();
+              const isSunday = slotIdx % 7 === 6;
+
+              const style = classifyDayStyle(record, isPastOrToday, isSunday);
+
+              return (
+                <button
+                  key={dateStr}
+                  type="button"
+                  onClick={() => onSelectDay && onSelectDay(dateStr, record)}
+                  onMouseEnter={() => setSelectedHover(record || null)}
+                  onMouseLeave={() => setSelectedHover(null)}
+                  className={`min-h-[94px] p-2.5 rounded-xl border text-left flex flex-col justify-between transition hover:shadow-xs cursor-pointer ${style.tile} ${
+                    isToday ? 'ring-2 ring-[#1A73C7]/60 ring-offset-1' : ''
+                  }`}
+                >
+                  {/* Top Row: Day Number + Hours */}
+                  <div className="flex items-center justify-between w-full">
+                    <span className={`text-xs font-bold ${isToday ? 'text-[#1A73C7]' : ''}`}>
+                      {dayNum}
+                    </span>
+                    {record && Number(record.hours_worked || 0) > 0 && (
+                      <span className="text-[11px] font-mono font-semibold">
+                        {Number(record.hours_worked).toFixed(1)}h
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Middle: Status Label & Punch Times */}
+                  <div className="space-y-0.5 my-1">
+                    {style.statusText && (
+                      <span className="block text-[10px] font-semibold leading-tight">
+                        {style.statusText}
+                      </span>
+                    )}
+                    {record && (record.morning_in || record.evening_out) && (
+                      <span className="block text-[9px] font-mono opacity-75 truncate">
+                        {record.morning_in || '--'}–{record.evening_out || '--'}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Bottom: Field Indicator Tags (OT, Perm, Slip, Shortfall) */}
+                  <div className="flex flex-wrap gap-1">
+                    {record && Number(record.ot_hours || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-100/90 text-sky-800 border border-sky-200 text-[9px] font-semibold">
+                        +{record.ot_hours}h OT
+                      </span>
+                    )}
+                    {record && Number(record.permission_hours || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-teal-100/90 text-teal-800 border border-teal-200 text-[9px] font-semibold">
+                        Perm {record.permission_hours}h
+                      </span>
+                    )}
+                    {record && Number(record.office_slip_hours || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-100/90 text-indigo-800 border border-indigo-200 text-[9px] font-semibold">
+                        Slip +{record.office_slip_hours}h
+                      </span>
+                    )}
+                    {record && Number(record.shortfall_hours || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-orange-100/90 text-orange-800 border border-orange-200 text-[9px] font-semibold">
+                        -{record.shortfall_hours}h
+                      </span>
+                    )}
+                    {record && (record.is_overridden || record.is_manual_override) && (
+                      <span className="px-1.5 py-0.5 rounded bg-white/80 text-slate-600 border border-slate-200 text-[9px] font-medium">
+                        Adj
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
+
+      {/* Subtle Detail Strip on Hover */}
+      {selectedHover && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-[#E5E9F0] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-bold text-slate-800 font-mono">{selectedHover.date}</span>
+            <span>Status: <strong>{selectedHover.daily_status}</strong></span>
+            <span>Worked: <strong className="font-mono">{selectedHover.hours_worked || 0}h</strong></span>
+            {Number(selectedHover.ot_hours || 0) > 0 && <span>OT: <strong className="font-mono">{selectedHover.ot_hours}h</strong></span>}
+            {Number(selectedHover.permission_hours || 0) > 0 && <span>Permission: <strong>{selectedHover.permission_hours}h</strong></span>}
+            {Number(selectedHover.office_slip_hours || 0) > 0 && (
+              <span>Office Slip: <strong>{selectedHover.office_slip_no || 'Verified'} ({selectedHover.office_slip_hours}h)</strong></span>
+            )}
+            {Number(selectedHover.shortfall_hours || 0) > 0 && (
+              <span className="text-orange-700">Shortfall: <strong>{selectedHover.shortfall_hours}h</strong></span>
+            )}
+          </div>
+          {selectedHover.override_reason && (
+            <span className="text-[11px] text-slate-500 italic">Note: {selectedHover.override_reason}</span>
+          )}
+        </div>
+      )}
     </div>
   );
 };

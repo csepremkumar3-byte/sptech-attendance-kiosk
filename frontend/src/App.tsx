@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PortalPage } from './pages/PortalPage';
 import { KioskPage } from './pages/KioskPage';
 import { AdminPage } from './pages/AdminPage';
+import { HrPage } from './pages/HrPage';
 
 const queryClient = new QueryClient();
 
@@ -14,6 +15,7 @@ export function App() {
           <Route path="/" element={<PortalPage defaultView="choice" />} />
           <Route path="/login" element={<PortalPage defaultView="admin" />} />
           <Route path="/kiosk" element={<KioskPage />} />
+          <Route path="/hr" element={<HrPage />} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/admin/:tab" element={<AdminPage />} />
           <Route path="/bonus" element={<Navigate to="/admin?tab=bonus" replace />} />

@@ -63,16 +63,20 @@ export function extractFaceBiometrics(
   canvasElement.height = vidH;
   const ctx = canvasElement.getContext('2d', { willReadFrequently: true });
 
-  // Generate crisp 480x640 portrait crop for AWS Rekognition
+  // Preserve EXACT natural camera aspect ratio (prevents vertical/horizontal face stretching!)
   let croppedDataUrl = '';
   try {
+    const maxDim = 640;
+    const scale = Math.min(1, maxDim / Math.max(vidW, vidH));
+    const outW = Math.max(320, Math.round(vidW * scale));
+    const outH = Math.max(240, Math.round(vidH * scale));
     const snapCanvas = document.createElement('canvas');
-    snapCanvas.width = 480;
-    snapCanvas.height = 640;
+    snapCanvas.width = outW;
+    snapCanvas.height = outH;
     const sCtx = snapCanvas.getContext('2d');
     if (sCtx) {
-      sCtx.drawImage(videoElement, 0, 0, vidW, vidH, 0, 0, 480, 640);
-      croppedDataUrl = snapCanvas.toDataURL('image/jpeg', 0.85);
+      sCtx.drawImage(videoElement, 0, 0, vidW, vidH, 0, 0, outW, outH);
+      croppedDataUrl = snapCanvas.toDataURL('image/jpeg', 0.90);
     }
   } catch (e) {
     // fallback
