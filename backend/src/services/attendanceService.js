@@ -1,6 +1,8 @@
 import { Attendance, Employee, Shift, Kiosk } from '../models/index.js';
 
 const DUPLICATE_COOLDOWN_SECONDS = 240; // 4 minutes cooldown to prevent accidental duplicate punches
+export const MAX_MONTHLY_PERMISSIONS = 2;
+export const MAX_PERMISSION_HOURS_PER_USE = 1.0;
 
 /**
  * Helper to parse time string like "09:00:00" or "09:00" on a given base date into Date object
@@ -14,7 +16,7 @@ function parseTimeToDate(dateStr, timeStr) {
 }
 
 /**
- * Format Date as readable local time (e.g., "09:05 AM")
+ * Format Date as readable local IST time (e.g., "09:05 am")
  */
 function formatShortTime(dateInput) {
   return new Date(dateInput).toLocaleTimeString('en-IN', {
@@ -23,6 +25,21 @@ function formatShortTime(dateInput) {
     hour12: true,
     timeZone: 'Asia/Kolkata',
   });
+}
+
+/**
+ * Get IST hour (0-23) for smart punch labeling (Lunch Out / Evening Out vs extra Punch Out)
+ */
+function getIstHourDecimal(dateInput) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Kolkata',
+  }).formatToParts(new Date(dateInput));
+  const h = Number(parts.find(p => p.type === 'hour')?.value || 0);
+  const m = Number(parts.find(p => p.type === 'minute')?.value || 0);
+  return h + m / 60;
 }
 
 /**
@@ -62,33 +79,37 @@ export function parsePunchLogs(attRecord) {
     legacy.push({ seq: 1, direction: 'IN', label: 'Morning In', timestamp: new Date(attRecord.morning_in_punch).toISOString() });
   }
   if (attRecord?.lunch_out_punch) {
-    legacy.push({ seq: 2, direction: 'OUT', label: 'Punch Out', timestamp: new Date(attRecord.lunch_out_punch).toISOString() });
+    legacy.push({ seq: 2, direction: 'OUT', label: 'Lunch Out', timestamp: new Date(attRecord.lunch_out_punch).toISOString() });
   }
   if (attRecord?.lunch_in_punch) {
-    legacy.push({ seq: 3, direction: 'IN', label: 'Punch In', timestamp: new Date(attRecord.lunch_in_punch).toISOString() });
+    legacy.push({ seq: 3, direction: 'IN', label: 'Lunch In', timestamp: new Date(attRecord.lunch_in_punch).toISOString() });
   }
   if (attRecord?.evening_out_punch) {
-    legacy.push({ seq: 4, direction: 'OUT', label: 'Punch Out', timestamp: new Date(attRecord.evening_out_punch).toISOString() });
+    legacy.push({ seq: 4, direction: 'OUT', label: 'Evening Out', timestamp: new Date(attRecord.evening_out_punch).toISOString() });
   }
   return legacy.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 }
 
 /**
- * Calculates actual inside-factory worked hours, outside/exit hours, 8-hour tally, and overtime.
+ * Calculates daily attendance hours across all 6 factory scenarios:
  *
- * Factory Rule:
- * - Every IN -> OUT pair counts toward actual worked hours inside the factory.
- * - Any time spent outside the factory (OUT -> next IN, including lunch or personal exits)
- *   is NOT counted toward worked hours.
- * - Workers must tally 8.00 hours (or shift scheduled hours) of actual inside-factory work.
- * - Working past shift end merely to make up hours spent outside is NOT counted as OT.
- * - ONLY actual inside-factory hours strictly exceeding the 8.00-hour tally count as OT (at 1.0x rate).
+ * 1. Standard 8h shift -> 8.00h worked, 0h OT, 0h shortfall.
+ * 2. Standard shift + extra work -> 8.00h regular + excess OT (1.0x straight rate).
+ * 3. Additional OUT/IN for Office Work matched with verified Physical Slip ->
+ *    office_slip_hours added to inside-factory worked hours to tally 8h (and OT if >8h).
+ * 4. Approved 1-hour Monthly Permission (max 2/month) ->
+ *    permission_hours (<= 1.0h) credits up to the 8.00h tally ONLY (never creates OT).
+ * 5. Permissions exhausted, personal exit taken, worker stays past shift to make up time ->
+ *    inside-factory hours reach 8.00h -> 0h OT, 0h shortfall (no deduction).
+ * 6. Permissions exhausted, personal exit taken, worker does NOT stay past shift ->
+ *    effective hours < 8.00h -> shortfall_hours = 8.00 - effective -> salary deducted accordingly.
  */
 export function calculateAttendanceHours(attRecord, shift) {
   const logs = parsePunchLogs(attRecord);
 
   let totalWorkedMs = 0;
   let totalOutsideMs = 0;
+  const outsideIntervals = [];
 
   let activeInTime = null;
   let lastOutTime = null;
@@ -99,7 +120,13 @@ export function calculateAttendanceHours(attRecord, shift) {
 
     if (log.direction === 'IN') {
       if (lastOutTime !== null && ts > lastOutTime) {
-        totalOutsideMs += (ts - lastOutTime);
+        const gapMs = ts - lastOutTime;
+        totalOutsideMs += gapMs;
+        outsideIntervals.push({
+          outTime: new Date(lastOutTime).toISOString(),
+          inTime: new Date(ts).toISOString(),
+          durationHours: Math.round((gapMs / (1000 * 60 * 60)) * 100) / 100,
+        });
         lastOutTime = null;
       }
       if (activeInTime === null) {
@@ -114,10 +141,10 @@ export function calculateAttendanceHours(attRecord, shift) {
     }
   }
 
-  const totalWorked = Math.round((totalWorkedMs / (1000 * 60 * 60)) * 100) / 100;
+  const insideHours = Math.round((totalWorkedMs / (1000 * 60 * 60)) * 100) / 100;
   const outsideHours = Math.round((totalOutsideMs / (1000 * 60 * 60)) * 100) / 100;
 
-  // Standard 8.00-hour required shift tally
+  // Standard 8.00-hour required daily tally
   let scheduledHours = 8.0;
   let isLate = false;
 
@@ -128,7 +155,6 @@ export function calculateAttendanceHours(attRecord, shift) {
     let lunchEnd = parseTimeToDate(attRecord.date, shift.lunch_in);
 
     if (shiftStart && shiftEnd) {
-      // Support overnight shifts crossing midnight (e.g. 23:00 to 07:00 next day)
       if (shiftEnd <= shiftStart) {
         shiftEnd.setDate(shiftEnd.getDate() + 1);
       }
@@ -152,36 +178,55 @@ export function calculateAttendanceHours(attRecord, shift) {
     const firstIn = logs.find(l => l.direction === 'IN')?.timestamp || attRecord.morning_in_punch;
     if (firstIn && shiftStart) {
       const actualStart = new Date(firstIn);
-      // 15-minute punctuality grace period
       if (actualStart.getTime() > shiftStart.getTime() + (15 * 60 * 1000)) {
         isLate = true;
       }
     }
   }
 
-  // Strictly tally required 8 hours first; only excess actual inside-factory hours count as OT
-  const otHours = totalWorked > scheduledHours
-    ? Math.round((totalWorked - scheduledHours) * 100) / 100
+  // Verified Office Work Physical Slip hours count as valid company work
+  const officeSlipHours = Math.max(0, Math.round((Number(attRecord?.office_slip_hours) || 0) * 100) / 100);
+  const workWithOfficeSlip = Math.round((insideHours + officeSlipHours) * 100) / 100;
+
+  // Approved Monthly Permission (max 1.00 hr) ONLY tallies up to scheduledHours (never creates OT)
+  const rawPermission = Math.min(
+    MAX_PERMISSION_HOURS_PER_USE,
+    Math.max(0, Math.round((Number(attRecord?.permission_hours) || 0) * 100) / 100)
+  );
+  const appliedPermission = workWithOfficeSlip < scheduledHours
+    ? Math.min(rawPermission, Math.round((scheduledHours - workWithOfficeSlip) * 100) / 100)
     : 0;
 
-  const shortfallHours = totalWorked < scheduledHours
-    ? Math.round((scheduledHours - totalWorked) * 100) / 100
+  const effectiveWorked = Math.round((workWithOfficeSlip + appliedPermission) * 100) / 100;
+
+  // Strict 8-hour tally before OT: only work strictly exceeding scheduledHours counts as OT
+  const otHours = effectiveWorked > scheduledHours
+    ? Math.round((effectiveWorked - scheduledHours) * 100) / 100
     : 0;
 
   const lastLog = logs.length > 0 ? logs[logs.length - 1] : null;
   const hasCompletedSession = lastLog?.direction === 'OUT';
 
+  // Shortfall only counts once employee has completed at least one work session (or has an explicit slip/perm)
+  const shortfallHours = (hasCompletedSession || effectiveWorked > 0) && effectiveWorked < scheduledHours
+    ? Math.round((scheduledHours - effectiveWorked) * 100) / 100
+    : 0;
+
   let dailyStatus = 'PRESENT';
-  if (isLate) {
+  if (isLate && appliedPermission === 0) {
     dailyStatus = 'LATE';
-  } else if (hasCompletedSession && totalWorked > 0 && totalWorked < (scheduledHours / 2)) {
+  } else if (hasCompletedSession && effectiveWorked > 0 && effectiveWorked < (scheduledHours / 2)) {
     dailyStatus = 'HALF_DAY';
   }
 
   return {
-    hours_worked: totalWorked,
+    inside_hours: insideHours,
+    office_slip_hours: officeSlipHours,
+    permission_hours_applied: appliedPermission,
+    hours_worked: effectiveWorked,
     ot_hours: otHours,
     outside_hours: outsideHours,
+    outside_intervals: outsideIntervals,
     shortfall_hours: shortfallHours,
     required_hours: scheduledHours,
     daily_status: dailyStatus,
@@ -189,7 +234,8 @@ export function calculateAttendanceHours(attRecord, shift) {
 }
 
 /**
- * Executes a punch action with unlimited daily IN/OUT logging and 4-minute duplicate cooldown
+ * Executes a punch action with Morning In, Lunch Out/In, Evening Out, plus unlimited
+ * intermediate IN/OUT logging and 4-minute duplicate punch cooldown.
  */
 export async function processPunch({
   employee_id,
@@ -200,7 +246,6 @@ export async function processPunch({
   offline_txn_id = null
 }) {
   const punchDate = new Date(timestamp);
-  // Use IST calendar date so factory shifts align with local Indian day boundaries
   const dateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(punchDate);
 
   // 1. Verify Employee is active
@@ -291,13 +336,12 @@ export async function processPunch({
     }
   }
 
-  // 6. Determine next punch direction & label
+  // 6. Determine next punch direction & clear label
   let direction = 'IN';
   let label = 'Morning In';
   const nextSeq = logs.length + 1;
 
   if (punch_type) {
-    // Explicit legacy punch_type support (1: Morning In, 2: Lunch Out, 3: Lunch In, 4: Evening Out)
     const pt = Number(punch_type);
     if (pt === 1) {
       direction = 'IN';
@@ -305,41 +349,54 @@ export async function processPunch({
       attendance.morning_in_punch = punchDate;
     } else if (pt === 2) {
       direction = 'OUT';
-      label = 'Punch Out';
+      label = 'Lunch Out';
       attendance.lunch_out_punch = punchDate;
     } else if (pt === 3) {
       direction = 'IN';
-      label = 'Punch In';
+      label = 'Lunch In';
       attendance.lunch_in_punch = punchDate;
     } else if (pt === 4) {
       direction = 'OUT';
-      label = 'Punch Out';
+      label = 'Evening Out';
       attendance.evening_out_punch = punchDate;
     } else {
       throw new Error(`Invalid punch type: ${punch_type}`);
     }
   } else {
-    // Automatic alternating IN / OUT punch flow (unlimited daily logs)
     if (logs.length === 0) {
       direction = 'IN';
       label = 'Morning In';
       attendance.morning_in_punch = punchDate;
     } else {
       const lastLog = logs[logs.length - 1];
+      const istHour = getIstHourDecimal(punchDate);
+
       if (lastLog.direction === 'IN') {
         direction = 'OUT';
-        label = 'Punch Out';
-        // Maintain backward compatibility with legacy columns
-        if (!attendance.lunch_out_punch) {
+        if (!attendance.lunch_out_punch && istHour >= 11.75 && istHour <= 15.0) {
+          label = 'Lunch Out';
           attendance.lunch_out_punch = punchDate;
-        } else {
+        } else if (istHour >= 16.5 && attendance.lunch_in_punch) {
+          label = 'Evening Out';
           attendance.evening_out_punch = punchDate;
+        } else {
+          label = 'Punch Out';
+          if (!attendance.lunch_out_punch) {
+            attendance.lunch_out_punch = punchDate;
+          } else {
+            attendance.evening_out_punch = punchDate;
+          }
         }
       } else {
         direction = 'IN';
-        label = 'Punch In';
-        if (!attendance.lunch_in_punch) {
+        if (lastLog.label === 'Lunch Out' && !attendance.lunch_in_punch) {
+          label = 'Lunch In';
           attendance.lunch_in_punch = punchDate;
+        } else {
+          label = 'Punch In';
+          if (!attendance.lunch_in_punch) {
+            attendance.lunch_in_punch = punchDate;
+          }
         }
       }
     }
@@ -355,16 +412,17 @@ export async function processPunch({
   const updatedLogs = [...logs, newEntry];
   attendance.punch_logs = JSON.stringify(updatedLogs);
 
-  // Ensure evening_out_punch always reflects the latest OUT punch when 4+ punches exist
   const outLogs = updatedLogs.filter(l => l.direction === 'OUT');
   if (outLogs.length >= 2) {
     attendance.evening_out_punch = new Date(outLogs[outLogs.length - 1].timestamp);
   }
 
-  // 7. Recalculate worked hours (8-hour tally), outside hours, and OT
+  // 7. Recalculate worked hours (8-hour tally), outside hours, shortfall, and OT
   const calc = calculateAttendanceHours(attendance, employee.shift);
   attendance.hours_worked = calc.hours_worked;
   attendance.ot_hours = calc.ot_hours;
+  attendance.outside_hours = calc.outside_hours;
+  attendance.shortfall_hours = calc.shortfall_hours;
   attendance.daily_status = calc.daily_status;
   if (kiosk_id) attendance.kiosk_id = kiosk_id;
   if (synced_offline) attendance.synced_offline = true;

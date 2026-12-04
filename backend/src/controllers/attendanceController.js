@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
 import { Attendance, Employee, Shift, Kiosk, Admin } from '../models/index.js';
-import { processPunch, calculateAttendanceHours } from '../services/attendanceService.js';
+import { processPunch, calculateAttendanceHours, MAX_MONTHLY_PERMISSIONS, MAX_PERMISSION_HOURS_PER_USE } from '../services/attendanceService.js';
 import { logAudit } from '../services/auditService.js';
 
 dotenv.config();
@@ -86,20 +86,69 @@ export async function punchAttendance(req, res) {
   }
 }
 
+async function attachMonthlyPermissionCounts(records) {
+  if (!records || records.length === 0) return [];
+  const monthKeys = new Set();
+  const empIds = new Set();
+  for (const r of records) {
+    if (r.date && r.employee_id) {
+      monthKeys.add(String(r.date).slice(0, 7));
+      empIds.add(r.employee_id);
+    }
+  }
+
+  // Count permissions per (employee_id, YYYY-MM)
+  const countMap = new Map();
+  for (const ym of monthKeys) {
+    const [year, m] = ym.split('-').map(Number);
+    const lastDay = new Date(year, m, 0).getDate();
+    const start = `${ym}-01`;
+    const end = `${ym}-${String(lastDay).padStart(2, '0')}`;
+    const permRows = await Attendance.findAll({
+      where: {
+        employee_id: { [Op.in]: [...empIds] },
+        date: { [Op.between]: [start, end] },
+        permission_hours: { [Op.gt]: 0 },
+      },
+      attributes: ['employee_id', 'date', 'permission_hours'],
+    });
+    for (const pr of permRows) {
+      const k = `${pr.employee_id}_${ym}`;
+      countMap.set(k, (countMap.get(k) || 0) + 1);
+    }
+  }
+
+  return records.map((rec) => {
+    const json = rec.toJSON();
+    const ym = String(json.date || '').slice(0, 7);
+    const calc = calculateAttendanceHours(json, json.shift);
+    return {
+      ...json,
+      monthly_permissions_used: countMap.get(`${json.employee_id}_${ym}`) || 0,
+      monthly_permissions_limit: MAX_MONTHLY_PERMISSIONS,
+      outside_intervals: calc.outside_intervals,
+      inside_hours: calc.inside_hours,
+      shortfall_hours: json.shortfall_hours ?? calc.shortfall_hours,
+      outside_hours: json.outside_hours ?? calc.outside_hours,
+    };
+  });
+}
+
 export async function getTodayAttendance(req, res) {
   try {
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    const targetDate = req.query.date || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
     const records = await Attendance.findAll({
-      where: { date: today },
+      where: { date: targetDate },
       include: [
         { model: Employee, as: 'employee', attributes: ['id', 'name', 'employee_code', 'department', 'designation'] },
-        { model: Shift, as: 'shift', attributes: ['id', 'shift_name'] },
+        { model: Shift, as: 'shift', attributes: ['id', 'shift_name', 'morning_in', 'lunch_out', 'lunch_in', 'evening_out'] },
         { model: Kiosk, as: 'kiosk', attributes: ['id', 'device_name', 'location'] }
       ],
       order: [['updatedAt', 'DESC']]
     });
 
-    return res.json({ success: true, date: today, attendances: records });
+    const enriched = await attachMonthlyPermissionCounts(records);
+    return res.json({ success: true, date: targetDate, attendances: enriched });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -121,14 +170,15 @@ export async function getAttendanceHistory(req, res) {
       where,
       include: [
         { model: Employee, as: 'employee', attributes: ['id', 'name', 'employee_code', 'department'] },
-        { model: Shift, as: 'shift', attributes: ['id', 'shift_name'] },
+        { model: Shift, as: 'shift', attributes: ['id', 'shift_name', 'morning_in', 'lunch_out', 'lunch_in', 'evening_out'] },
         { model: Kiosk, as: 'kiosk', attributes: ['id', 'device_name', 'location'] },
         { model: Admin, as: 'overrideAdmin', attributes: ['id', 'name', 'username'] }
       ],
       order: [['date', 'DESC'], ['id', 'DESC']]
     });
 
-    return res.json({ success: true, attendances: records });
+    const enriched = await attachMonthlyPermissionCounts(records);
+    return res.json({ success: true, attendances: enriched });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -169,14 +219,20 @@ export async function overrideAttendance(req, res) {
       lunch_out_punch,
       lunch_in_punch,
       evening_out_punch,
+      punch_logs,
+      permission_hours,
+      office_slip_hours,
+      office_slip_no,
+      manual_hours_worked,
+      manual_ot_hours,
       daily_status,
       override_reason
     } = req.body;
 
-    if (!attendance_id || !override_reason) {
+    if (!attendance_id) {
       return res.status(400).json({
         success: false,
-        message: 'Attendance ID and a valid Override Reason are mandatory for administrative adjustments.'
+        message: 'Attendance ID is required.'
       });
     }
 
@@ -193,40 +249,110 @@ export async function overrideAttendance(req, res) {
 
     const oldData = attendance.toJSON();
 
+    // Validate & apply Monthly 1-Hour Permission (Max 2 per calendar month)
+    if (permission_hours !== undefined) {
+      const parsedPerm = Math.max(0, Number(permission_hours) || 0);
+      if (parsedPerm > MAX_PERMISSION_HOURS_PER_USE) {
+        return res.status(400).json({
+          success: false,
+          message: `Permission cannot exceed ${MAX_PERMISSION_HOURS_PER_USE} hour per day.`
+        });
+      }
+
+      if (parsedPerm > 0) {
+        const ym = String(attendance.date).slice(0, 7);
+        const [year, m] = ym.split('-').map(Number);
+        const lastDay = new Date(year, m, 0).getDate();
+        const usedOtherDays = await Attendance.count({
+          where: {
+            employee_id: attendance.employee_id,
+            id: { [Op.ne]: attendance.id },
+            date: { [Op.between]: [`${ym}-01`, `${ym}-${String(lastDay).padStart(2, '0')}`] },
+            permission_hours: { [Op.gt]: 0 },
+          }
+        });
+
+        if (usedOtherDays >= MAX_MONTHLY_PERMISSIONS) {
+          return res.status(400).json({
+            success: false,
+            message: `Monthly permission limit reached (${MAX_MONTHLY_PERMISSIONS} of ${MAX_MONTHLY_PERMISSIONS} already used in ${ym}).`
+          });
+        }
+      }
+      attendance.permission_hours = Math.round(parsedPerm * 100) / 100;
+    }
+
+    // Apply Verified Office Work Physical Slip hours & reference number
+    if (office_slip_hours !== undefined) {
+      const parsedSlip = Math.max(0, Number(office_slip_hours) || 0);
+      attendance.office_slip_hours = Math.round(parsedSlip * 100) / 100;
+    }
+    if (office_slip_no !== undefined) {
+      attendance.office_slip_no = office_slip_no ? String(office_slip_no).trim() : null;
+    }
+
+    // Apply Punch Time Adjustments
     if (morning_in_punch !== undefined) attendance.morning_in_punch = morning_in_punch ? new Date(morning_in_punch) : null;
     if (lunch_out_punch !== undefined) attendance.lunch_out_punch = lunch_out_punch ? new Date(lunch_out_punch) : null;
     if (lunch_in_punch !== undefined) attendance.lunch_in_punch = lunch_in_punch ? new Date(lunch_in_punch) : null;
     if (evening_out_punch !== undefined) attendance.evening_out_punch = evening_out_punch ? new Date(evening_out_punch) : null;
-    if (req.body.punch_logs !== undefined) {
-      attendance.punch_logs = typeof req.body.punch_logs === 'string'
-        ? req.body.punch_logs
-        : JSON.stringify(req.body.punch_logs);
+
+    if (punch_logs !== undefined) {
+      attendance.punch_logs = typeof punch_logs === 'string'
+        ? punch_logs
+        : JSON.stringify(punch_logs);
     } else if (
       morning_in_punch !== undefined ||
       lunch_out_punch !== undefined ||
       lunch_in_punch !== undefined ||
       evening_out_punch !== undefined
     ) {
-      // Rebuild punch_logs from overridden fields so recalculation reflects the admin override
       const rebuilt = [];
       if (attendance.morning_in_punch) rebuilt.push({ seq: 1, direction: 'IN', label: 'Morning In', timestamp: new Date(attendance.morning_in_punch).toISOString() });
-      if (attendance.lunch_out_punch) rebuilt.push({ seq: 2, direction: 'OUT', label: 'Punch Out', timestamp: new Date(attendance.lunch_out_punch).toISOString() });
-      if (attendance.lunch_in_punch) rebuilt.push({ seq: 3, direction: 'IN', label: 'Punch In', timestamp: new Date(attendance.lunch_in_punch).toISOString() });
-      if (attendance.evening_out_punch) rebuilt.push({ seq: 4, direction: 'OUT', label: 'Punch Out', timestamp: new Date(attendance.evening_out_punch).toISOString() });
+      if (attendance.lunch_out_punch) rebuilt.push({ seq: 2, direction: 'OUT', label: 'Lunch Out', timestamp: new Date(attendance.lunch_out_punch).toISOString() });
+      if (attendance.lunch_in_punch) rebuilt.push({ seq: 3, direction: 'IN', label: 'Lunch In', timestamp: new Date(attendance.lunch_in_punch).toISOString() });
+      if (attendance.evening_out_punch) rebuilt.push({ seq: 4, direction: 'OUT', label: 'Evening Out', timestamp: new Date(attendance.evening_out_punch).toISOString() });
       attendance.punch_logs = JSON.stringify(rebuilt);
     }
-    if (daily_status) attendance.daily_status = daily_status;
 
-    // Recalculate hours and overtime
+    // Recalculate worked hours, outside hours, shortfall, and OT under 8-hour tally rule
     const calc = calculateAttendanceHours(attendance, attendance.shift);
-    attendance.hours_worked = calc.hours_worked;
-    attendance.ot_hours = calc.ot_hours;
-    if (!daily_status) {
+    attendance.outside_hours = calc.outside_hours;
+
+    // Support explicit manual hours override in case of system error
+    if (manual_hours_worked !== undefined && manual_hours_worked !== '' && manual_hours_worked !== null) {
+      const manualH = Math.max(0, Math.round(Number(manual_hours_worked) * 100) / 100);
+      attendance.hours_worked = manualH;
+      const reqH = calc.required_hours || 8.0;
+      attendance.ot_hours = manual_ot_hours !== undefined && manual_ot_hours !== '' && manual_ot_hours !== null
+        ? Math.max(0, Math.round(Number(manual_ot_hours) * 100) / 100)
+        : (manualH > reqH ? Math.round((manualH - reqH) * 100) / 100 : 0);
+      attendance.shortfall_hours = manualH < reqH ? Math.round((reqH - manualH) * 100) / 100 : 0;
+    } else {
+      attendance.hours_worked = calc.hours_worked;
+      attendance.ot_hours = calc.ot_hours;
+      attendance.shortfall_hours = calc.shortfall_hours;
+    }
+
+    if (daily_status) {
+      attendance.daily_status = daily_status;
+    } else {
       attendance.daily_status = calc.daily_status;
     }
 
+    const effectiveReason = (override_reason && String(override_reason).trim())
+      || (attendance.office_slip_hours > 0 ? `Office slip verified (${attendance.office_slip_no || 'Physical Slip'}: ${attendance.office_slip_hours}h)` : '')
+      || (attendance.permission_hours > 0 ? `Monthly permission applied (${attendance.permission_hours}h)` : '');
+
+    if (!effectiveReason) {
+      return res.status(400).json({
+        success: false,
+        message: 'A reason is required for manual attendance overrides.'
+      });
+    }
+
     attendance.is_overridden = true;
-    attendance.override_reason = override_reason;
+    attendance.override_reason = effectiveReason;
     attendance.overridden_by = req.user.id;
 
     await attendance.save();
@@ -243,8 +369,9 @@ export async function overrideAttendance(req, res) {
 
     return res.json({
       success: true,
-      message: 'Attendance successfully overridden and audited',
+      message: 'Attendance updated and audited successfully',
       attendance,
+      summary: calc,
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

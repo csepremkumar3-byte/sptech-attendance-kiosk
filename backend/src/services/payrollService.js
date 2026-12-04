@@ -32,14 +32,44 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
 
   let totalWorkedHours = 0;
   let totalOtHours = 0;
+  let totalOfficeSlipHours = 0;
+  let totalPermissionHours = 0;
+  let permissionsUsedCount = 0;
+  let totalShortfallHours = 0;
+  let pendingSlipDays = 0;
+  const officeSlips = [];
   let presentDays = 0;
   let lateDays = 0;
   let halfDays = 0;
   let leaveDays = 0;
 
   for (const att of attendances) {
-    totalWorkedHours += (att.hours_worked || 0);
-    totalOtHours += (att.ot_hours || 0);
+    const worked = Number(att.hours_worked) || 0;
+    const ot = Number(att.ot_hours) || 0;
+    const slipH = Number(att.office_slip_hours) || 0;
+    const permH = Number(att.permission_hours) || 0;
+    const shortfallH = Number(att.shortfall_hours) || 0;
+    const outsideH = Number(att.outside_hours) || 0;
+
+    totalWorkedHours += worked;
+    totalOtHours += ot;
+    totalOfficeSlipHours += slipH;
+    totalPermissionHours += permH;
+    totalShortfallHours += shortfallH;
+
+    if (permH > 0) permissionsUsedCount++;
+    if (slipH > 0 || att.office_slip_no) {
+      officeSlips.push({
+        date: att.date,
+        slipNo: att.office_slip_no || 'Verified',
+        hours: slipH,
+        outsideHours: outsideH,
+      });
+    }
+    if (shortfallH > 0 && outsideH > 0 && slipH === 0) {
+      pendingSlipDays++;
+    }
+
     if (att.daily_status === 'PRESENT') presentDays++;
     else if (att.daily_status === 'LATE') { presentDays++; lateDays++; }
     else if (att.daily_status === 'HALF_DAY') halfDays++;
@@ -54,11 +84,14 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
   const hourlyRate = employee.salary_per_hour || 150.0;
   const otMultiplier = employee.shift ? (employee.shift.ot_rate_multiplier ?? 1.0) : 1.0;
 
-  // Base Pay = Regular Hours * Salary Per Hour
+  // Base Pay = Regular Hours * Salary Per Hour (shortfall hours below 8h tally are automatically excluded/deducted)
   const basePay = Math.round(regularHours * hourlyRate * 100) / 100;
 
-  // OT Pay = OT Hours * Salary Per Hour * OT Multiplier
+  // OT Pay = OT Hours * Salary Per Hour * 1.0x
   const otPay = Math.round(totalOtHours * hourlyRate * otMultiplier * 100) / 100;
+
+  // Informational shortfall deduction value (already reflected in basePay, not double-deducted)
+  const shortfallDeductionAmount = Math.round(totalShortfallHours * hourlyRate * 100) / 100;
 
   // Fetch pending advances eligible for settlement
   const pendingAdvances = await Advance.findAll({
@@ -88,6 +121,15 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
       totalWorkedHours: Math.round(totalWorkedHours * 100) / 100,
       regularHours: Math.round(regularHours * 100) / 100,
       otHours: Math.round(totalOtHours * 100) / 100,
+      totalOfficeSlipHours: Math.round(totalOfficeSlipHours * 100) / 100,
+      officeSlipsCount: officeSlips.length,
+      officeSlips,
+      permissionsUsedCount,
+      permissionsLimit: 2,
+      totalPermissionHours: Math.round(totalPermissionHours * 100) / 100,
+      totalShortfallHours: Math.round(totalShortfallHours * 100) / 100,
+      shortfallDeductionAmount,
+      pendingSlipDays,
       hourlyRate,
       otMultiplier,
     },

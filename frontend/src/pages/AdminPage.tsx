@@ -60,8 +60,9 @@ export const AdminPage: React.FC = () => {
 
   // Attendance Sub-views & Worker Heatmap
   const [attendanceViewMode, setAttendanceViewMode] = useState<'today' | 'heatmap'>('today');
+  const [attendanceDate, setAttendanceDate] = useState(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()));
   const [selectedWorkerId, setSelectedWorkerId] = useState<number | null>(null);
-  const [heatmapMonth, setHeatmapMonth] = useState('2026-10');
+  const [heatmapMonth, setHeatmapMonth] = useState(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()).slice(0, 7));
   const [workerMonthlyAttendances, setWorkerMonthlyAttendances] = useState<any[]>([]);
   const [heatmapLoading, setHeatmapLoading] = useState(false);
 
@@ -86,6 +87,10 @@ export const AdminPage: React.FC = () => {
   const [selectedAttForOverride, setSelectedAttForOverride] = useState<any | null>(null);
   const [overrideReason, setOverrideReason] = useState('');
   const [overrideStatus, setOverrideStatus] = useState('PRESENT');
+  const [overridePermHours, setOverridePermHours] = useState<number>(0);
+  const [overrideSlipNo, setOverrideSlipNo] = useState('');
+  const [overrideSlipHours, setOverrideSlipHours] = useState<string>('');
+  const [overrideManualHours, setOverrideManualHours] = useState<string>('');
 
   const [showAddShiftModal, setShowAddShiftModal] = useState(false);
   const [showAddKioskModal, setShowAddKioskModal] = useState(false);
@@ -110,7 +115,7 @@ export const AdminPage: React.FC = () => {
   });
 
   // Payroll processing state
-  const [payrollMonth, setPayrollMonth] = useState('2026-10');
+  const [payrollMonth, setPayrollMonth] = useState(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()).slice(0, 7));
   const [payrollPreviews, setPayrollPreviews] = useState<any[]>([]);
   const [payrollLoading, setPayrollLoading] = useState(false);
 
@@ -161,9 +166,9 @@ export const AdminPage: React.FC = () => {
     shift_name: '',
     morning_in: '09:00:00',
     lunch_out: '13:00:00',
-    lunch_in: '14:00:00',
-    evening_out: '18:00:00',
-    ot_rate_multiplier: 1.5,
+    lunch_in: '13:30:00',
+    evening_out: '17:30:00',
+    ot_rate_multiplier: 1.0,
   });
 
   const [kioskForm, setKioskForm] = useState({
@@ -197,7 +202,7 @@ export const AdminPage: React.FC = () => {
       return;
     }
     loadData();
-  }, [activeTab]);
+  }, [activeTab, attendanceDate]);
 
   const loadData = async () => {
     try {
@@ -213,7 +218,7 @@ export const AdminPage: React.FC = () => {
         if (shiftRes.success) setShifts(shiftRes.shifts);
       } else if (activeTab === 'attendance') {
         const [attRes, empRes] = await Promise.all([
-          apiRequest('/attendance/today'),
+          apiRequest(`/attendance/today?date=${attendanceDate}`),
           apiRequest('/employees'),
         ]);
         if (attRes.success) setAttendances(attRes.attendances);
@@ -299,10 +304,10 @@ export const AdminPage: React.FC = () => {
     }
   }, [activeTab, attendanceViewMode, selectedWorkerId, heatmapMonth]);
 
-  const loadPayrollPreview = async () => {
+  const loadPayrollPreview = async (targetMonth = payrollMonth) => {
     setPayrollLoading(true);
     try {
-      const res = await apiRequest(`/payroll/preview?month=${payrollMonth}`);
+      const res = await apiRequest(`/payroll/preview?month=${targetMonth}`);
       if (res.success) setPayrollPreviews(res.previews);
     } catch (err: any) {
       alert(err.message);
@@ -359,27 +364,53 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  // Attendance Override
+  const openManageAttendanceModal = (att: any) => {
+    setSelectedAttForOverride(att);
+    setOverrideStatus(att.daily_status || 'PRESENT');
+    setOverrideReason(att.override_reason || '');
+    setOverridePermHours(Number(att.permission_hours) || 0);
+    setOverrideSlipNo(att.office_slip_no || '');
+    setOverrideSlipHours(att.office_slip_hours ? String(att.office_slip_hours) : '');
+    setOverrideManualHours('');
+    setShowOverrideModal(true);
+  };
+
+  // Attendance Override, Physical Slip & Monthly Permission Reconciliation
   const handleSaveOverride = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAttForOverride || !overrideReason) {
-      alert('Override reason is mandatory for administrative auditing.');
+    if (!selectedAttForOverride) return;
+
+    const slipHoursNum = overrideSlipHours.trim() === '' ? 0 : parseFloat(overrideSlipHours);
+    const hasSlipOrPerm = slipHoursNum > 0 || overridePermHours > 0;
+    if (!overrideReason.trim() && !hasSlipOrPerm) {
+      alert('Please enter a reason for this attendance adjustment.');
       return;
     }
+
     try {
+      const payload: any = {
+        attendance_id: selectedAttForOverride.id,
+        daily_status: overrideStatus,
+        permission_hours: overridePermHours,
+        office_slip_no: overrideSlipNo.trim() || null,
+        office_slip_hours: Number.isNaN(slipHoursNum) ? 0 : slipHoursNum,
+        override_reason: overrideReason.trim(),
+      };
+      if (overrideManualHours.trim() !== '') {
+        payload.manual_hours_worked = parseFloat(overrideManualHours);
+      }
+
       const res = await apiRequest('/attendance/override', {
         method: 'POST',
-        body: JSON.stringify({
-          attendance_id: selectedAttForOverride.id,
-          daily_status: overrideStatus,
-          override_reason: overrideReason,
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.success) {
         setShowOverrideModal(false);
         setOverrideReason('');
         loadData();
-        alert('Attendance override recorded');
+        if (attendanceViewMode === 'heatmap' && selectedWorkerId) {
+          loadWorkerHeatmap(selectedWorkerId, heatmapMonth);
+        }
       }
     } catch (err: any) {
       alert(err.message);
@@ -996,7 +1027,16 @@ export const AdminPage: React.FC = () => {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <h1 className="text-2xl font-bold text-[#1A1D23] tracking-tight">Attendance</h1>
 
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {attendanceViewMode === 'today' && (
+                  <input
+                    type="date"
+                    aria-label="Attendance Date"
+                    value={attendanceDate}
+                    onChange={(e) => setAttendanceDate(e.target.value)}
+                    className="bg-white border border-[#E4E7EB] rounded-xl px-3 py-1.5 text-xs text-[#1A1D23] font-semibold focus:outline-none focus:border-[#1A73C7] shadow-2xs"
+                  />
+                )}
                 <div className="flex bg-[#F7F8FA] p-1 rounded-xl border border-[#E4E7EB] text-xs">
                   <button
                     type="button"
@@ -1005,7 +1045,7 @@ export const AdminPage: React.FC = () => {
                       attendanceViewMode === 'today' ? 'bg-[#1A73C7] text-white shadow-2xs' : 'text-slate-600 hover:text-[#1A1D23]'
                     }`}
                   >
-                    Today's Log
+                    Daily Log
                   </button>
                   <button
                     type="button"
@@ -1014,7 +1054,7 @@ export const AdminPage: React.FC = () => {
                       attendanceViewMode === 'heatmap' ? 'bg-[#1A73C7] text-white shadow-2xs' : 'text-slate-600 hover:text-[#1A1D23]'
                     }`}
                   >
-                    Monthly Heatmap
+                    Monthly View
                   </button>
                 </div>
 
@@ -1069,12 +1109,9 @@ export const AdminPage: React.FC = () => {
                     month={heatmapMonth}
                     attendances={workerMonthlyAttendances}
                     onMonthChange={(m) => setHeatmapMonth(m)}
-                    onSelectDay={(date, record) => {
+                    onSelectDay={(_date, record) => {
                       if (record && record.id) {
-                        setSelectedAttForOverride(record);
-                        setOverrideStatus(record.daily_status || 'PRESENT');
-                        setOverrideReason(record.notes || '');
-                        setShowOverrideModal(true);
+                        openManageAttendanceModal(record);
                       }
                     }}
                   />
@@ -1153,8 +1190,27 @@ export const AdminPage: React.FC = () => {
                       <td className="p-3.5 font-mono text-slate-700">
                         {latestOut ? new Date(latestOut).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}
                       </td>
-                      <td className="p-3.5 font-mono font-bold text-[#1A73C7]">
-                        {att.hours_worked || 0} / 8 hrs
+                      <td className="p-3.5">
+                        <span className="font-mono font-bold text-[#1A73C7] block">
+                          {att.hours_worked || 0} / 8 hrs
+                        </span>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {Number(att.office_slip_hours) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[#0F4C81] text-[9px] font-semibold">
+                              Slip {att.office_slip_no ? `#${att.office_slip_no} ` : ''}+{att.office_slip_hours}h
+                            </span>
+                          )}
+                          {Number(att.permission_hours) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-semibold">
+                              Perm +{att.permission_hours}h
+                            </span>
+                          )}
+                          {Number(att.shortfall_hours) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[9px] font-semibold">
+                              -{att.shortfall_hours}h short
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="p-3.5 font-mono font-semibold text-amber-700">{att.ot_hours || 0} hrs</td>
                       <td className="p-3.5">
@@ -1167,19 +1223,16 @@ export const AdminPage: React.FC = () => {
                           {att.daily_status}
                         </span>
                         {att.is_overridden && (
-                          <span className="block text-[9px] text-amber-700 font-medium mt-0.5">Overridden</span>
+                          <span className="block text-[9px] text-amber-700 font-medium mt-0.5">Adjusted</span>
                         )}
                       </td>
                       <td className="p-3.5 text-right">
                         <button
-                          onClick={() => {
-                            setSelectedAttForOverride(att);
-                            setOverrideStatus(att.daily_status);
-                            setShowOverrideModal(true);
-                          }}
+                          type="button"
+                          onClick={() => openManageAttendanceModal(att)}
                           className="px-2.5 py-1 rounded-lg bg-[#F7F8FA] hover:bg-slate-200 border border-[#E4E7EB] text-[#0F4C81] text-[11px] font-semibold transition cursor-pointer"
                         >
-                          Override
+                          Manage
                         </button>
                       </td>
                     </tr>
@@ -1450,8 +1503,9 @@ export const AdminPage: React.FC = () => {
                   type="month"
                   value={payrollMonth}
                   onChange={(e) => {
-                    setPayrollMonth(e.target.value);
-                    loadPayrollPreview();
+                    const nextMonth = e.target.value;
+                    setPayrollMonth(nextMonth);
+                    loadPayrollPreview(nextMonth);
                   }}
                   className="bg-white border border-[#E4E7EB] rounded-xl px-3 py-1.5 text-xs text-[#1A1D23] font-semibold focus:outline-none focus:border-[#1A73C7] shadow-2xs"
                 />
@@ -1474,7 +1528,7 @@ export const AdminPage: React.FC = () => {
                   <p className="text-xs text-slate-500">Period: {payrollMonth} • Statutory EPF (12%) automatically calculated</p>
                 </div>
                 <button
-                  onClick={loadPayrollPreview}
+                  onClick={() => loadPayrollPreview()}
                   disabled={payrollLoading}
                   className="px-3 py-1.5 rounded-xl border border-[#E4E7EB] hover:bg-[#F7F8FA] text-xs font-semibold text-slate-600 flex items-center space-x-1.5 transition cursor-pointer"
                 >
@@ -1507,7 +1561,24 @@ export const AdminPage: React.FC = () => {
                         </td>
                         <td className="p-3.5">
                           <span className="text-slate-700 font-medium block text-[11px]">{p.employee?.shift?.shift_name?.split(' ')[0] || 'Shift'}</span>
-                          <span className="font-mono text-slate-500 text-[10px]">{p.summary?.regularHours || 0}h reg + {p.summary?.otHours || 0}h OT</span>
+                          <span className="font-mono text-slate-500 text-[10px] block">{p.summary?.regularHours || 0}h reg + {p.summary?.otHours || 0}h OT</span>
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {(p.summary?.permissionsUsedCount || 0) > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-semibold">
+                                Perm: {p.summary.permissionsUsedCount}/{p.summary.permissionsLimit || 2}
+                              </span>
+                            )}
+                            {(p.summary?.officeSlipsCount || 0) > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[#0F4C81] text-[9px] font-semibold">
+                                Slips: {p.summary.officeSlipsCount} ({p.summary.totalOfficeSlipHours}h)
+                              </span>
+                            )}
+                            {(p.summary?.totalShortfallHours || 0) > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[9px] font-semibold">
+                                Short: {p.summary.totalShortfallHours}h (-₹{p.summary.shortfallDeductionAmount})
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="p-3.5 font-mono text-[#1A1D23]">₹{p.basePay?.toLocaleString() || 0}</td>
                         <td className="p-3.5 font-mono text-amber-700 font-medium">₹{p.otPay?.toLocaleString() || 0}</td>
@@ -2385,62 +2456,158 @@ export const AdminPage: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL: ATTENDANCE OVERRIDE */}
-      {showOverrideModal && selectedAttForOverride && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E4E7EB] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl animate-in zoom-in-95">
-            <h3 className="font-bold text-base text-[#1A1D23]">Manual Attendance Override</h3>
-            <p className="text-xs text-slate-500">
-              Employee: {selectedAttForOverride.employee?.name} ({selectedAttForOverride.date})
-            </p>
+      {/* MODAL: MANAGE ATTENDANCE (PHYSICAL SLIP, MONTHLY PERMISSION & MANUAL OVERRIDE) */}
+      {showOverrideModal && selectedAttForOverride && (() => {
+        const alreadyHasPermToday = Number(selectedAttForOverride.permission_hours) > 0;
+        const usedThisMonth = Number(selectedAttForOverride.monthly_permissions_used) || 0;
+        const permQuotaExhausted = !alreadyHasPermToday && usedThisMonth >= 2;
+        const intervals = Array.isArray(selectedAttForOverride.outside_intervals) ? selectedAttForOverride.outside_intervals : [];
 
-            <form onSubmit={handleSaveOverride} className="space-y-3 text-xs">
+        return (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white border border-[#E4E7EB] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl animate-in zoom-in-95 my-4">
+            <div className="flex items-start justify-between border-b border-[#E4E7EB] pb-3">
               <div>
-                <label className="block text-slate-600 mb-1 font-semibold">Override Daily Status</label>
-                <select
-                  value={overrideStatus}
-                  onChange={(e) => setOverrideStatus(e.target.value)}
-                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
-                >
-                  <option value="PRESENT">PRESENT</option>
-                  <option value="LATE">LATE</option>
-                  <option value="HALF_DAY">HALF_DAY</option>
-                  <option value="ABSENT">ABSENT</option>
-                  <option value="LEAVE">LEAVE</option>
-                </select>
+                <h3 className="font-bold text-base text-[#1A1D23]">Manage Attendance</h3>
+                <p className="text-xs text-slate-500">
+                  {selectedAttForOverride.employee?.name} • {selectedAttForOverride.date}
+                </p>
+              </div>
+              <span className="text-[11px] font-mono font-bold text-[#1A73C7] bg-sky-50 px-2.5 py-1 rounded-lg border border-sky-200">
+                {selectedAttForOverride.hours_worked || 0} / 8h
+              </span>
+            </div>
+
+            {/* Recorded Outside Gaps for Physical Slip Comparison */}
+            {intervals.length > 0 && (
+              <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E4E7EB] text-[11px] space-y-1.5">
+                <span className="font-bold text-slate-700 block">
+                  Recorded Outside Time ({selectedAttForOverride.outside_hours || 0} hrs total)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {intervals.map((iv: any, idx: number) => (
+                    <span key={idx} className="px-2 py-0.5 rounded bg-white border border-[#E4E7EB] font-mono text-slate-600">
+                      {new Date(iv.outTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – {new Date(iv.inTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} ({iv.durationHours}h)
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveOverride} className="space-y-3.5 text-xs">
+              {/* 1. Office Work Physical Slip Comparison */}
+              <div className="p-3.5 rounded-xl bg-sky-50/50 border border-sky-200/70 space-y-2.5">
+                <span className="font-bold text-[#0F4C81] block">Office Work Physical Slip</span>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1 font-medium">Slip Number</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. SLIP-104"
+                      value={overrideSlipNo}
+                      onChange={(e) => setOverrideSlipNo(e.target.value)}
+                      className="w-full bg-white border border-[#E4E7EB] rounded-lg px-2.5 py-1.5 text-[#1A1D23] font-mono outline-none focus:border-[#1A73C7]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1 font-medium">Verified Hours</label>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0"
+                      max="12"
+                      placeholder="0.00"
+                      value={overrideSlipHours}
+                      onChange={(e) => setOverrideSlipHours(e.target.value)}
+                      className="w-full bg-white border border-[#E4E7EB] rounded-lg px-2.5 py-1.5 text-[#1A1D23] font-mono outline-none focus:border-[#1A73C7]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Monthly 1-Hour Permission (Max 2 per month) */}
+              <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200/70 flex items-center justify-between">
+                <div>
+                  <span className="font-bold text-emerald-900 block">1-Hour Permission</span>
+                  <span className="text-[11px] text-emerald-700">
+                    Used this month: {usedThisMonth} / 2
+                    {permQuotaExhausted ? ' (Limit reached)' : ''}
+                  </span>
+                </div>
+                <label className="inline-flex items-center space-x-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={permQuotaExhausted}
+                    checked={overridePermHours > 0}
+                    onChange={(e) => setOverridePermHours(e.target.checked ? 1 : 0)}
+                    className="w-4 h-4 accent-[#2FA84F] rounded cursor-pointer disabled:opacity-40"
+                  />
+                  <span className="font-semibold text-slate-700">{overridePermHours > 0 ? 'Applied (1h)' : 'Apply'}</span>
+                </label>
+              </div>
+
+              {/* 3. Manual Override (For System Errors) */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-slate-600 mb-1 font-semibold">Daily Status</label>
+                  <select
+                    value={overrideStatus}
+                    onChange={(e) => setOverrideStatus(e.target.value)}
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
+                  >
+                    <option value="PRESENT">PRESENT</option>
+                    <option value="LATE">LATE</option>
+                    <option value="HALF_DAY">HALF_DAY</option>
+                    <option value="ABSENT">ABSENT</option>
+                    <option value="LEAVE">LEAVE</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-600 mb-1 font-semibold">Manual Hours (Optional)</label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0"
+                    max="24"
+                    placeholder="Auto-calculated"
+                    value={overrideManualHours}
+                    onChange={(e) => setOverrideManualHours(e.target.value)}
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-mono outline-none focus:border-[#1A73C7]"
+                  />
+                </div>
               </div>
 
               <div>
-                <label className="block text-slate-600 mb-1 font-semibold">Mandatory Override Justification</label>
+                <label className="block text-slate-600 mb-1 font-semibold">Audit Note / Reason</label>
                 <textarea
-                  required
-                  rows={3}
-                  placeholder="e.g. Employee punch was missed due to on-site client visit verified by management"
+                  rows={2}
+                  placeholder="Optional for slip/permission; required for manual status/hours override"
                   value={overrideReason}
                   onChange={(e) => setOverrideReason(e.target.value)}
                   className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
                 />
               </div>
 
-              <div className="pt-2 flex space-x-2">
+              <div className="pt-1 flex space-x-2">
                 <button
                   type="button"
                   onClick={() => setShowOverrideModal(false)}
-                  className="w-1/2 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-slate-200 text-slate-700 font-semibold"
+                  className="w-1/2 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-1/2 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold shadow-xs"
+                  className="w-1/2 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold shadow-xs cursor-pointer"
                 >
-                  Confirm Override
+                  Save Changes
                 </button>
               </div>
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: SALARY REVISION */}
       {showSalaryReviseModal && selectedEmpForSalary && (

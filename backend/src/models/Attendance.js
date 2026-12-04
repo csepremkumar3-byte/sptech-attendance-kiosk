@@ -43,6 +43,30 @@ const Attendance = sequelize.define('Attendance', {
     type: DataTypes.TEXT, // JSON array of all daily IN/OUT punch logs [{ seq, direction, label, timestamp }]
     allowNull: true,
   },
+  permission_hours: {
+    type: DataTypes.FLOAT, // Max 1.0 hr per day, max 2 days per month per employee
+    allowNull: false,
+    defaultValue: 0.0,
+  },
+  office_slip_hours: {
+    type: DataTypes.FLOAT, // Verified company/office work hours matched with physical slip
+    allowNull: false,
+    defaultValue: 0.0,
+  },
+  office_slip_no: {
+    type: DataTypes.STRING, // Physical slip reference number
+    allowNull: true,
+  },
+  outside_hours: {
+    type: DataTypes.FLOAT, // Total recorded outside-factory time between punches
+    allowNull: false,
+    defaultValue: 0.0,
+  },
+  shortfall_hours: {
+    type: DataTypes.FLOAT, // Unjustified shortfall below 8-hour daily tally (for salary deduction)
+    allowNull: false,
+    defaultValue: 0.0,
+  },
   hours_worked: {
     type: DataTypes.FLOAT,
     allowNull: false,
