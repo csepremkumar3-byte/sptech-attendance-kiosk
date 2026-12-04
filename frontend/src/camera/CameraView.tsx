@@ -5,8 +5,9 @@ interface CameraViewProps {
   onFaceCaptured: (result: FaceDetectionResult) => void;
   isScanning?: boolean;
   autoCaptureOnReady?: boolean;
-  scanStatus?: 'idle' | 'scanning' | 'success' | 'failure';
+  scanStatus?: 'idle' | 'scanning' | 'success' | 'cooldown' | 'failure';
   matchedEmployeeName?: string | null;
+  statusBannerText?: string | null;
   errorMessage?: string | null;
 }
 
@@ -15,6 +16,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
   isScanning = true,
   scanStatus = 'idle',
   matchedEmployeeName = null,
+  statusBannerText = null,
   errorMessage = null,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -35,7 +37,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
       try {
         setCameraError(null);
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          setCameraError('Camera access requires HTTPS. Please access via https://facex.sp-tech.in');
+          setCameraError('Camera access requires a secure connection (HTTPS).');
           return;
         }
         const mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -55,7 +57,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
         }
       } catch (err: any) {
         console.warn('Camera access error:', err);
-        setCameraError('Please allow camera permissions on this device for attendance.');
+        setCameraError('Please allow camera permission on this device.');
       }
     }
 
@@ -68,7 +70,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
     };
   }, []);
 
-  // Reset captured lock when scanning resumes
+  // Reset capture state when scanning resumes
   useEffect(() => {
     if (isScanning && scanStatus === 'idle') {
       hasCapturedRef.current = false;
@@ -78,7 +80,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
     }
   }, [isScanning, scanStatus]);
 
-  // Fast frame processing loop (every 140ms)
+  // Real-time frame tracking loop
   useEffect(() => {
     if (!stream || !isScanning || scanStatus !== 'idle') return;
 
@@ -96,7 +98,6 @@ export const CameraView: React.FC<CameraViewProps> = ({
       if (result.lightingStatus !== 'too_dark') {
         alignedFramesRef.current++;
 
-        // Track eye dynamics
         if (result.eyeOpenness !== undefined) {
           const now = Date.now();
           eyeHistoryRef.current.push({ openness: result.eyeOpenness, time: now });
@@ -118,8 +119,8 @@ export const CameraView: React.FC<CameraViewProps> = ({
           }
         }
 
-        // Auto-capture when steady in oval for ~800ms (6 frames) or on confirmed blink
-        const isSteady = alignedFramesRef.current >= 6;
+        // Capture when steady in oval (~1 second) or upon natural blink
+        const isSteady = alignedFramesRef.current >= 7;
         const didBlink = blinkPrompt === 'confirmed';
 
         if ((isSteady || didBlink) && !hasCapturedRef.current && scanStatus === 'idle') {
@@ -130,72 +131,78 @@ export const CameraView: React.FC<CameraViewProps> = ({
         alignedFramesRef.current = 0;
         setBlinkPrompt('idle');
       }
-    }, 140);
+    }, 150);
 
     return () => clearInterval(intervalId);
   }, [stream, isScanning, scanStatus, blinkPrompt, onFaceCaptured]);
 
-  // Manual button click or tap on oval: ALWAYS captures and sends to AWS Rekognition
   const handleManualCapture = () => {
-    if (videoRef.current && canvasRef.current && scanStatus === 'idle') {
+    if (videoRef.current && canvasRef.current && isScanning && scanStatus === 'idle') {
       hasCapturedRef.current = true;
       const res = extractFaceBiometrics(videoRef.current, canvasRef.current, previousFrames.current);
       onFaceCaptured(res);
     }
   };
 
-  // Ring & UI Styling States
-  let ringClasses = 'border-[#1A73C7] ring-4 ring-[#1A73C7]/40 shadow-[0_0_25px_rgba(26,115,199,0.5)]';
+  // Ring & Guidance States (clean, formal wording — zero technical names)
+  let ringClasses = 'border-[#1A73C7] ring-4 ring-[#1A73C7]/40';
   let badgeClasses = 'bg-[#1A73C7]/90 text-white border-sky-400';
-  let displayMessage = detectionState?.guidanceMessage || '👁️ Fit face inside oval — Hold steady or blink';
+  let displayMessage = 'Position your face inside the oval';
 
   if (scanStatus === 'success') {
-    ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60 shadow-[0_0_40px_rgba(47,168,79,0.7)] animate-pulse';
+    ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60';
     badgeClasses = 'bg-[#2FA84F] text-white border-emerald-300 shadow-lg';
-    displayMessage = matchedEmployeeName ? `✓ Welcome, ${matchedEmployeeName}!` : '✓ Attendance Marked Successfully!';
+    displayMessage = statusBannerText || (matchedEmployeeName ? `Recorded — ${matchedEmployeeName}` : 'Attendance Recorded');
+  } else if (scanStatus === 'cooldown') {
+    ringClasses = 'border-amber-500 ring-6 ring-amber-500/60';
+    badgeClasses = 'bg-amber-600 text-white border-amber-300 shadow-lg';
+    displayMessage = statusBannerText || (matchedEmployeeName ? `Already Punched — ${matchedEmployeeName}` : 'Already Punched');
   } else if (scanStatus === 'failure') {
-    ringClasses = 'border-rose-600 ring-6 ring-rose-600/60 shadow-[0_0_40px_rgba(225,29,72,0.7)] animate-pulse';
+    ringClasses = 'border-rose-600 ring-6 ring-rose-600/60';
     badgeClasses = 'bg-rose-600 text-white border-rose-400 shadow-lg';
-    displayMessage = errorMessage || '❌ Face Not Recognized — Please Try Again';
+    displayMessage = errorMessage || 'Face not recognized. Please try again.';
   } else if (scanStatus === 'scanning') {
-    ringClasses = 'border-amber-400 ring-6 ring-amber-400/60 shadow-[0_0_35px_rgba(251,191,36,0.7)] animate-pulse';
+    ringClasses = 'border-amber-400 ring-6 ring-amber-400/60 animate-pulse';
     badgeClasses = 'bg-amber-600 text-white border-amber-300';
-    displayMessage = '⏳ Matching face with AWS Rekognition...';
+    displayMessage = 'Verifying...';
+  } else if (!isScanning) {
+    ringClasses = 'border-slate-400 ring-4 ring-slate-400/40';
+    badgeClasses = 'bg-slate-700/90 text-white border-slate-500';
+    displayMessage = 'Preparing for next person...';
   } else if (detectionState?.lightingStatus === 'too_dark') {
-    ringClasses = 'border-amber-500 ring-4 ring-amber-500/50 shadow-[0_0_20px_rgba(245,158,11,0.5)]';
+    ringClasses = 'border-amber-500 ring-4 ring-amber-500/50';
     badgeClasses = 'bg-amber-600 text-white border-amber-400';
-    displayMessage = '💡 Lighting too dim — face a light source';
+    displayMessage = 'Lighting is low — please face the light';
   } else if (blinkPrompt === 'confirmed') {
-    ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60 shadow-[0_0_30px_rgba(47,168,79,0.7)]';
+    ringClasses = 'border-[#2FA84F] ring-6 ring-[#2FA84F]/60';
     badgeClasses = 'bg-emerald-600 text-white border-emerald-300';
-    displayMessage = '✓ Blink Verified! Identifying...';
+    displayMessage = 'Hold steady...';
   } else if (alignedFramesRef.current > 2) {
-    ringClasses = 'border-sky-400 ring-6 ring-sky-400/60 shadow-[0_0_30px_rgba(56,189,248,0.6)]';
+    ringClasses = 'border-sky-400 ring-6 ring-sky-400/60';
     badgeClasses = 'bg-sky-600 text-white border-sky-300';
-    displayMessage = '👁️ Face in oval! Hold steady or blink';
+    displayMessage = 'Hold steady or blink';
   }
 
   return (
-    <div className="relative w-full max-w-sm sm:max-w-md mx-auto aspect-3/4 sm:aspect-4/3 rounded-3xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl select-none">
-      {/* Hidden processing canvas */}
+    <div className="relative w-full max-w-sm sm:max-w-md mx-auto aspect-3/4 sm:aspect-4/3 rounded-3xl overflow-hidden bg-slate-950 border border-slate-800 shadow-xl select-none">
       <canvas ref={canvasRef} className="hidden" />
 
       {cameraError ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-900 text-slate-100 space-y-3 z-30">
-          <div className="w-14 h-14 rounded-full bg-rose-950/80 border-2 border-rose-500 flex items-center justify-center text-rose-400 font-bold text-2xl">
+          <div className="w-12 h-12 rounded-full bg-rose-950/80 border-2 border-rose-500 flex items-center justify-center text-rose-400 font-bold text-xl">
             !
           </div>
           <p className="font-semibold text-sm max-w-xs">{cameraError}</p>
           <button
+            type="button"
             onClick={() => window.location.reload()}
-            className="px-5 py-2.5 bg-[#1A73C7] hover:bg-[#0F4C81] text-white rounded-xl text-xs font-bold transition shadow-md active:scale-95"
+            className="px-5 py-2.5 bg-[#1A73C7] hover:bg-[#0F4C81] text-white rounded-xl text-xs font-bold transition shadow-md cursor-pointer active:scale-95"
           >
-            ↻ Retry Camera
+            Retry Camera
           </button>
         </div>
       ) : (
         <>
-          {/* Live Mirrored Video Feed */}
           <video
             ref={videoRef}
             autoPlay
@@ -204,123 +211,97 @@ export const CameraView: React.FC<CameraViewProps> = ({
             className="w-full h-full object-cover transform scale-x-[-1]"
           />
 
-          {/* Vignette background mask dimming outside the oval */}
-          <div className="absolute inset-0 bg-black/40 pointer-events-none" />
+          <div className="absolute inset-0 bg-black/35 pointer-events-none" />
 
-          {/* Centered Vertical Oval Guide Container */}
+          {/* Centered Oval Guide */}
           <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center p-4">
-            {/* IMMEDIATE TOP ALERT BANNER (Pinned directly above the oval arch) */}
-            <div className="relative -top-2 z-20 transition-all duration-200">
+            <div className="relative -top-2 z-20 transition-all duration-200" aria-live="polite">
               <div
-                className={`flex items-center space-x-2 px-4 py-2 rounded-full border text-xs sm:text-sm font-bold shadow-xl backdrop-blur-md transition-all duration-200 ${badgeClasses}`}
+                className={`px-4 py-1.5 rounded-full border text-xs sm:text-sm font-semibold shadow-lg backdrop-blur-md transition-all duration-200 ${badgeClasses}`}
               >
-                <span className="text-sm">
-                  {scanStatus === 'success'
-                    ? '🎉'
-                    : scanStatus === 'failure'
-                    ? '❌'
-                    : scanStatus === 'scanning'
-                    ? '⏳'
-                    : '👀'}
-                </span>
-                <span className="tracking-wide">{displayMessage}</span>
+                <span>{displayMessage}</span>
               </div>
             </div>
 
-            {/* OVAL GUIDE VIEWPORT */}
             <div
               onClick={handleManualCapture}
-              className={`w-64 h-80 sm:w-72 sm:h-92 rounded-[50%] border-4 transition-all duration-300 relative flex flex-col items-center justify-between p-4 pointer-events-auto cursor-pointer ${ringClasses}`}
+              className={`w-60 h-76 sm:w-68 sm:h-84 rounded-[50%] border-4 transition-all duration-300 relative flex flex-col items-center justify-between p-4 pointer-events-auto cursor-pointer ${ringClasses}`}
               style={{
                 boxShadow:
                   scanStatus === 'success'
-                    ? '0 0 45px rgba(47, 168, 79, 0.7)'
+                    ? '0 0 40px rgba(47, 168, 79, 0.65)'
+                    : scanStatus === 'cooldown'
+                    ? '0 0 35px rgba(245, 158, 11, 0.65)'
                     : scanStatus === 'failure'
-                    ? '0 0 45px rgba(225, 29, 72, 0.7)'
+                    ? '0 0 40px rgba(225, 29, 72, 0.65)'
                     : scanStatus === 'scanning'
-                    ? '0 0 35px rgba(245, 158, 11, 0.7)'
-                    : '0 0 25px rgba(26, 115, 199, 0.5)',
+                    ? '0 0 30px rgba(245, 158, 11, 0.6)'
+                    : '0 0 22px rgba(26, 115, 199, 0.45)',
               }}
             >
-              {/* Subtle Oval Crosshairs & Corner Guides */}
-              <div className="absolute top-4 left-1/2 -translate-x-1/2 w-6 h-0.5 bg-white/40 rounded-full" />
-              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-6 h-0.5 bg-white/40 rounded-full" />
-              <div className="absolute left-4 top-1/2 -translate-y-1/2 w-0.5 h-6 bg-white/40 rounded-full" />
-              <div className="absolute right-4 top-1/2 -translate-y-1/2 w-0.5 h-6 bg-white/40 rounded-full" />
+              <div className="absolute top-4 left-1/2 -translate-x-1/2 w-6 h-0.5 bg-white/35 rounded-full" />
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-6 h-0.5 bg-white/35 rounded-full" />
+              <div className="absolute left-4 top-1/2 -translate-y-1/2 w-0.5 h-6 bg-white/35 rounded-full" />
+              <div className="absolute right-4 top-1/2 -translate-y-1/2 w-0.5 h-6 bg-white/35 rounded-full" />
 
-              {/* Status pill inside top of oval */}
-              <div className="mt-2">
-                <span className="text-[11px] font-semibold px-3 py-1 rounded-full bg-black/60 backdrop-blur-md text-white/90 border border-white/20">
+              <div className="mt-1">
+                <span className="text-[11px] font-medium px-3 py-1 rounded-full bg-black/55 backdrop-blur-md text-white/90 border border-white/15">
                   {scanStatus === 'success'
-                    ? 'Verified ✓'
+                    ? 'Confirmed'
+                    : scanStatus === 'cooldown'
+                    ? 'Already Recorded'
                     : scanStatus === 'failure'
-                    ? 'Retry'
+                    ? 'Try Again'
                     : scanStatus === 'scanning'
-                    ? 'Identifying...'
-                    : 'Fit face in oval'}
+                    ? 'Please Wait'
+                    : 'Align Face'}
                 </span>
               </div>
 
-              {/* Status pill inside bottom of oval */}
-              <div className="mb-2">
-                <div
-                  className={`flex items-center space-x-1.5 px-3 py-1 rounded-full text-[11px] font-semibold shadow-md ${
-                    scanStatus === 'success'
-                      ? 'bg-[#2FA84F] text-white'
-                      : scanStatus === 'failure'
-                      ? 'bg-rose-600 text-white'
-                      : scanStatus === 'scanning'
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-[#1A73C7] text-white'
-                  }`}
-                >
-                  <span>
-                    {scanStatus === 'success'
-                      ? '✓ Punched'
-                      : scanStatus === 'failure'
-                      ? '! Try Again'
-                      : scanStatus === 'scanning'
-                      ? 'Verifying...'
-                      : '✓ Ready'}
-                  </span>
-                </div>
-              </div>
+              <div className="mb-1" />
             </div>
           </div>
 
-          {/* Bottom Manual Capture & Quality Controls */}
-          <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between px-4 py-2.5 bg-slate-900/90 backdrop-blur-md rounded-2xl border border-slate-800 shadow-lg text-xs">
+          {/* Bottom Controls */}
+          <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between px-4 py-2 bg-slate-900/85 backdrop-blur-md rounded-2xl border border-slate-800 shadow-lg text-xs">
             <div className="flex items-center space-x-2">
               <span
                 className={`w-2.5 h-2.5 rounded-full ${
                   scanStatus === 'success'
                     ? 'bg-[#2FA84F]'
+                    : scanStatus === 'cooldown'
+                    ? 'bg-amber-400'
                     : scanStatus === 'failure'
                     ? 'bg-rose-500'
                     : scanStatus === 'scanning'
                     ? 'bg-amber-400 animate-ping'
-                    : 'bg-[#1A73C7]'
+                    : isScanning
+                    ? 'bg-[#1A73C7]'
+                    : 'bg-slate-400'
                 }`}
               />
               <span className="text-slate-200 font-medium text-[11px]">
                 {scanStatus === 'success'
-                  ? 'Attendance confirmed'
+                  ? 'Attendance recorded'
+                  : scanStatus === 'cooldown'
+                  ? 'Already recorded'
                   : scanStatus === 'scanning'
-                  ? 'AWS Rekognition matching...'
+                  ? 'Verifying...'
                   : scanStatus === 'failure'
-                  ? 'Retry scan'
-                  : 'Ready in oval'}
+                  ? 'Please try again'
+                  : isScanning
+                  ? 'Ready'
+                  : 'Please wait...'}
               </span>
             </div>
 
             <button
               type="button"
               onClick={handleManualCapture}
-              disabled={scanStatus === 'scanning' || scanStatus === 'success'}
-              className="px-3.5 py-1.5 bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-40 text-white rounded-xl font-bold text-xs transition flex items-center space-x-1.5 cursor-pointer shadow-md active:scale-95"
+              disabled={!isScanning || scanStatus === 'scanning' || scanStatus === 'success' || scanStatus === 'cooldown'}
+              className="px-3.5 py-1.5 bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-40 text-white rounded-xl font-semibold text-xs transition cursor-pointer shadow-sm active:scale-95"
             >
-              <span>📸</span>
-              <span>Tap to Punch</span>
+              Tap to Punch
             </button>
           </div>
         </>

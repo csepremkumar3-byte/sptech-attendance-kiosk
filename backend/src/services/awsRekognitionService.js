@@ -102,7 +102,7 @@ export async function indexEmployeeFace(employeeId, imageBase64, oldFaceId = nul
   const response = await rekognition.send(command);
 
   if (!response.FaceRecords || response.FaceRecords.length === 0) {
-    throw new Error('No clear face detected by AWS Rekognition. Ensure front-facing position and good lighting.');
+    throw new Error('No clear face detected. Please face the camera in good lighting.');
   }
 
   const faceRecord = response.FaceRecords[0];
@@ -150,7 +150,7 @@ export async function searchEmployeeFace(imageBase64, similarityThreshold = 80) 
   if (!response.FaceMatches || response.FaceMatches.length === 0) {
     return {
       matched: false,
-      message: 'No registered face match found in AWS Rekognition collection.',
+      message: 'Face not recognized. Please try again.',
       highestSimilarity: 0,
     };
   }

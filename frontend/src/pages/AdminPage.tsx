@@ -347,7 +347,7 @@ export const AdminPage: React.FC = () => {
         }),
       });
       if (res.success) {
-        setEnrollSuccessMsg(`Face enrolled successfully for ${selectedEmpForEnroll.name} (AWS Rekognition)`);
+        setEnrollSuccessMsg(`Face profile registered successfully for ${selectedEmpForEnroll.name}`);
         setTimeout(() => {
           setShowEnrollModal(false);
           setEnrollSuccessMsg(null);
@@ -1093,18 +1093,35 @@ export const AdminPage: React.FC = () => {
                 <thead className="bg-[#F7F8FA] text-slate-600 uppercase tracking-wider text-[10px] border-b border-[#E4E7EB]">
                   <tr>
                     <th className="p-3.5">Employee</th>
-                    <th className="p-3.5">1. Morning In</th>
-                    <th className="p-3.5">2. Lunch Out</th>
-                    <th className="p-3.5">3. Lunch In</th>
-                    <th className="p-3.5">4. Evening Out</th>
-                    <th className="p-3.5">Total Hours</th>
+                    <th className="p-3.5">Morning In</th>
+                    <th className="p-3.5">Daily Punch Logs (In / Out)</th>
+                    <th className="p-3.5">Latest Out</th>
+                    <th className="p-3.5">Worked (8h Tally)</th>
                     <th className="p-3.5">Overtime</th>
                     <th className="p-3.5">Status</th>
                     <th className="p-3.5 text-right">HR Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E4E7EB]">
-                  {attendances.map((att) => (
+                  {attendances.map((att) => {
+                    let parsedLogs: Array<{ seq: number; direction: string; label: string; timestamp: string }> = [];
+                    if (att.punch_logs) {
+                      try {
+                        const raw = typeof att.punch_logs === 'string' ? JSON.parse(att.punch_logs) : att.punch_logs;
+                        if (Array.isArray(raw)) parsedLogs = raw;
+                      } catch {
+                        parsedLogs = [];
+                      }
+                    }
+                    if (parsedLogs.length === 0) {
+                      if (att.morning_in_punch) parsedLogs.push({ seq: 1, direction: 'IN', label: 'Morning In', timestamp: att.morning_in_punch });
+                      if (att.lunch_out_punch) parsedLogs.push({ seq: 2, direction: 'OUT', label: 'Out', timestamp: att.lunch_out_punch });
+                      if (att.lunch_in_punch) parsedLogs.push({ seq: 3, direction: 'IN', label: 'In', timestamp: att.lunch_in_punch });
+                      if (att.evening_out_punch) parsedLogs.push({ seq: 4, direction: 'OUT', label: 'Out', timestamp: att.evening_out_punch });
+                    }
+                    const latestOut = [...parsedLogs].reverse().find(l => l.direction === 'OUT')?.timestamp || att.evening_out_punch;
+
+                    return (
                     <tr key={att.id} className="hover:bg-[#F7F8FA] transition">
                       <td className="p-3.5">
                         <span className="font-semibold text-[#1A1D23] block">{att.employee?.name}</span>
@@ -1113,16 +1130,32 @@ export const AdminPage: React.FC = () => {
                       <td className="p-3.5 font-mono text-slate-700">
                         {att.morning_in_punch ? new Date(att.morning_in_punch).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}
                       </td>
-                      <td className="p-3.5 font-mono text-slate-700">
-                        {att.lunch_out_punch ? new Date(att.lunch_out_punch).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}
+                      <td className="p-3.5">
+                        {parsedLogs.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {parsedLogs.map((log, idx) => (
+                              <span
+                                key={`${att.id}-log-${idx}`}
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold border ${
+                                  log.direction === 'IN'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-sky-50 text-[#0F4C81] border-sky-200'
+                                }`}
+                              >
+                                {log.direction} {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
                       </td>
                       <td className="p-3.5 font-mono text-slate-700">
-                        {att.lunch_in_punch ? new Date(att.lunch_in_punch).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}
+                        {latestOut ? new Date(latestOut).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}
                       </td>
-                      <td className="p-3.5 font-mono text-slate-700">
-                        {att.evening_out_punch ? new Date(att.evening_out_punch).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}
+                      <td className="p-3.5 font-mono font-bold text-[#1A73C7]">
+                        {att.hours_worked || 0} / 8 hrs
                       </td>
-                      <td className="p-3.5 font-mono font-bold text-[#1A73C7]">{att.hours_worked || 0} hrs</td>
                       <td className="p-3.5 font-mono font-semibold text-amber-700">{att.ot_hours || 0} hrs</td>
                       <td className="p-3.5">
                         <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -1150,10 +1183,11 @@ export const AdminPage: React.FC = () => {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {attendances.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="p-6 text-center text-slate-400">
+                      <td colSpan={8} className="p-6 text-center text-slate-400">
                         No punches recorded today yet. Use the Kiosk terminal to mark attendance.
                       </td>
                     </tr>
@@ -2213,9 +2247,9 @@ export const AdminPage: React.FC = () => {
               <div className="space-y-2.5 pt-2 border-t border-[#E4E7EB]">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
-                    6. Face Biometric Enrollment (Mandatory for Kiosk Attendance)
+                    6. Face Registration (Required for Kiosk Attendance)
                   </span>
-                  <span className="text-[10px] text-slate-400">AWS Rekognition Profile</span>
+                  <span className="text-[10px] text-slate-400">Face Profile</span>
                 </div>
 
                 {!isFaceCameraOpenForReg && !empForm.face_image ? (
@@ -2269,8 +2303,8 @@ export const AdminPage: React.FC = () => {
                         <CheckCircle className="w-8 h-8 text-[#2FA84F]" />
                       )}
                       <div>
-                        <span className="font-bold text-[#2FA84F] text-xs block">✓ Face Biometrics Captured & Ready</span>
-                        <span className="text-[10px] text-slate-500">Face biometric collection will be indexed securely in AWS Rekognition.</span>
+                        <span className="font-bold text-[#2FA84F] text-xs block">✓ Face Photo Captured & Ready</span>
+                        <span className="text-[10px] text-slate-500">Face profile will be saved securely upon registration.</span>
                       </div>
                     </div>
                     <button
@@ -2336,7 +2370,7 @@ export const AdminPage: React.FC = () => {
                   autoCaptureOnReady={false}
                 />
                 <p className="text-xs text-slate-500">
-                  Align employee face squarely in the viewfinder and tap "Capture & Mark" to index their profile in AWS Rekognition.
+                  Align employee face inside the oval and tap "Tap to Punch" to save their face profile.
                 </p>
                 <button
                   type="button"

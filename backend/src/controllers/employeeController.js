@@ -323,7 +323,7 @@ export async function enrollFace(req, res) {
 
     const { image } = req.body;
     if (!image) {
-      return res.status(400).json({ success: false, message: 'Employee face photo is required for AWS Rekognition enrollment.' });
+      return res.status(400).json({ success: false, message: 'Employee face photo is required for face registration.' });
     }
 
     // 1. Save Profile Photo to persistent storage (S3 or database URL)
@@ -337,17 +337,17 @@ export async function enrollFace(req, res) {
       console.warn('Profile photo storage warning:', photoErr.message);
     }
 
-    // 2. Index face directly in AWS Rekognition Collection
+    // 2. Index face in recognition collection
     const { isRekognitionConfigured, indexEmployeeFace } = await import('../services/awsRekognitionService.js');
     if (!isRekognitionConfigured()) {
-      return res.status(500).json({ success: false, message: 'AWS Rekognition service is not configured.' });
+      return res.status(500).json({ success: false, message: 'Face registration service is currently unavailable.' });
     }
 
     const rekResult = await indexEmployeeFace(employee.id, image, employee.rekognition_face_id);
     if (!rekResult || !rekResult.faceId) {
       return res.status(400).json({
         success: false,
-        message: 'No clear face detected by AWS Rekognition. Please ensure front-facing position and good lighting.'
+        message: 'No clear face detected. Please ensure a front-facing position and good lighting.'
       });
     }
 
@@ -370,10 +370,9 @@ export async function enrollFace(req, res) {
 
     return res.json({
       success: true,
-      message: `Face enrolled successfully in AWS Rekognition for ${employee.name}`,
+      message: `Face profile registered successfully for ${employee.name}`,
       profile_photo: employee.profile_photo,
       rekognition_face_id: employee.rekognition_face_id,
-      model: 'AWS Rekognition (Collection: sptech_employee_faces)',
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

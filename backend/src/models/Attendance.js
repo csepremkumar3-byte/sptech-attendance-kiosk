@@ -39,6 +39,10 @@ const Attendance = sequelize.define('Attendance', {
     type: DataTypes.DATE,
     allowNull: true,
   },
+  punch_logs: {
+    type: DataTypes.TEXT, // JSON array of all daily IN/OUT punch logs [{ seq, direction, label, timestamp }]
+    allowNull: true,
+  },
   hours_worked: {
     type: DataTypes.FLOAT,
     allowNull: false,

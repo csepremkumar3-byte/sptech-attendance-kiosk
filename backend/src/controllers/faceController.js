@@ -26,7 +26,7 @@ export async function verifyFace(req, res) {
     }
 
     if (!image) {
-      return res.status(400).json({ success: false, message: 'Live face image is required for AWS Rekognition verification' });
+      return res.status(400).json({ success: false, message: 'Face image is required for verification' });
     }
 
     // 1. Retrieve employee
@@ -53,15 +53,15 @@ export async function verifyFace(req, res) {
         employee_id: employee.id,
         kiosk_id,
         status: 'FAILED',
-        failure_reason: 'No biometric face template registered in AWS Rekognition'
+        failure_reason: 'No face profile registered'
       });
       return res.status(400).json({
         success: false,
-        message: 'Face not registered in AWS Rekognition. Please contact Administrator for facial enrollment.'
+        message: 'Face profile not registered. Please contact your Administrator.'
       });
     }
 
-    // 2. Search AWS Rekognition collection
+    // 2. Search face collection
     const rekMatch = await searchEmployeeFace(image, 80);
 
     if (!rekMatch.matched || rekMatch.employeeId !== employee.id) {
@@ -71,11 +71,11 @@ export async function verifyFace(req, res) {
         status: 'FAILED',
         similarity_score: rekMatch.similarity ? rekMatch.similarity / 100 : 0,
         liveness_score: livenessScore,
-        failure_reason: `AWS Rekognition face does not match employee ${employee.employee_code}`
+        failure_reason: `Face does not match employee ${employee.employee_code}`
       });
       return res.status(401).json({
         success: false,
-        message: 'Face verification failed in AWS Rekognition. Ensure face is positioned clearly looking straight at the camera.',
+        message: 'Face verification failed. Please position your face clearly and try again.',
         similarity: rekMatch.similarity ? rekMatch.similarity / 100 : 0,
       });
     }
@@ -104,7 +104,7 @@ export async function verifyFace(req, res) {
 
     return res.json({
       success: true,
-      message: '✓ Face Verified Successfully via AWS Rekognition',
+      message: 'Face verified successfully',
       employee: {
         id: employee.id,
         name: employee.name,
@@ -116,16 +116,14 @@ export async function verifyFace(req, res) {
       verificationToken,
       similarity: rekMatch.similarity / 100,
       livenessScore,
-      biometricMode: 'AWS_REKOGNITION',
     });
   } catch (err) {
-    return res.status(500).json({ success: false, message: 'AWS Rekognition verification error', error: err.message });
+    return res.status(500).json({ success: false, message: 'Face verification error. Please try again.', error: err.message });
   }
 }
 
 /**
  * 1:N Facial Identification & Automatic Attendance Punch
- * Powered 100% by AWS Rekognition Collection
  */
 export async function identifyAndPunch(req, res) {
   try {
@@ -137,22 +135,22 @@ export async function identifyAndPunch(req, res) {
     } = req.body;
 
     if (!image) {
-      return res.status(400).json({ success: false, message: 'Live face image is required. Position face in front of camera.' });
+      return res.status(400).json({ success: false, message: 'Please position your face in front of the camera.' });
     }
 
     if (!isRekognitionConfigured()) {
-      return res.status(500).json({ success: false, message: 'AWS Rekognition service is not configured.' });
+      return res.status(500).json({ success: false, message: 'Face verification service is temporarily unavailable.' });
     }
 
-    // 1. Search employee face in AWS Rekognition Collection
+    // 1. Search employee face in collection
     let rekMatch;
     try {
       rekMatch = await searchEmployeeFace(image, 80);
     } catch (rekErr) {
-      console.error('AWS Rekognition search error:', rekErr.message);
+      console.error('Face search error:', rekErr.message);
       return res.status(400).json({
         success: false,
-        message: 'Could not detect face in camera stream. Position face clearly in good lighting.'
+        message: 'Unable to detect face clearly. Please adjust your position and lighting.'
       });
     }
 
@@ -164,8 +162,8 @@ export async function identifyAndPunch(req, res) {
           similarity_score: rekMatch?.similarity ? rekMatch.similarity / 100 : 0,
           liveness_score: livenessScore ? parseFloat(livenessScore) : 0.85,
           failure_reason: rekMatch?.noFaceDetected
-            ? 'No human face detected by AWS Rekognition'
-            : 'Face not recognized in AWS Rekognition collection'
+            ? 'No face detected'
+            : 'Face not recognized'
         });
       } catch (logErr) {
         console.warn('FaceVerificationLog error:', logErr.message);
@@ -176,8 +174,8 @@ export async function identifyAndPunch(req, res) {
         matched: false,
         similarity: rekMatch?.similarity ? rekMatch.similarity / 100 : 0,
         message: rekMatch?.noFaceDetected
-          ? '⚠️ No human face detected. Please face the camera directly.'
-          : '❌ Face not recognized in AWS Rekognition. Please contact Administrator.'
+          ? 'No face detected. Please position your face inside the oval.'
+          : 'Face not recognized. Please try again or contact your Administrator.'
       });
     }
 
@@ -191,7 +189,7 @@ export async function identifyAndPunch(req, res) {
       return res.status(404).json({
         success: false,
         matched: false,
-        message: 'Face matched in AWS collection, but employee account is inactive or not found.'
+        message: 'Employee account is inactive or not found.'
       });
     }
 

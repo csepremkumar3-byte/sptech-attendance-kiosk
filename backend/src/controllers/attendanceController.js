@@ -69,8 +69,8 @@ export async function punchAttendance(req, res) {
       synced_offline: false,
     });
 
-    if (is_manual_fallback) {
-      result.message = `Attendance Marked via Manual ID (${result.punchName})`;
+    if (is_manual_fallback && !result.alreadyPunched) {
+      result.message = `${result.punchName} recorded (Manual Entry)`;
     }
 
     return res.json({
@@ -88,7 +88,7 @@ export async function punchAttendance(req, res) {
 
 export async function getTodayAttendance(req, res) {
   try {
-    const today = new Date().toISOString().split('T')[0];
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
     const records = await Attendance.findAll({
       where: { date: today },
       include: [
@@ -197,6 +197,24 @@ export async function overrideAttendance(req, res) {
     if (lunch_out_punch !== undefined) attendance.lunch_out_punch = lunch_out_punch ? new Date(lunch_out_punch) : null;
     if (lunch_in_punch !== undefined) attendance.lunch_in_punch = lunch_in_punch ? new Date(lunch_in_punch) : null;
     if (evening_out_punch !== undefined) attendance.evening_out_punch = evening_out_punch ? new Date(evening_out_punch) : null;
+    if (req.body.punch_logs !== undefined) {
+      attendance.punch_logs = typeof req.body.punch_logs === 'string'
+        ? req.body.punch_logs
+        : JSON.stringify(req.body.punch_logs);
+    } else if (
+      morning_in_punch !== undefined ||
+      lunch_out_punch !== undefined ||
+      lunch_in_punch !== undefined ||
+      evening_out_punch !== undefined
+    ) {
+      // Rebuild punch_logs from overridden fields so recalculation reflects the admin override
+      const rebuilt = [];
+      if (attendance.morning_in_punch) rebuilt.push({ seq: 1, direction: 'IN', label: 'Morning In', timestamp: new Date(attendance.morning_in_punch).toISOString() });
+      if (attendance.lunch_out_punch) rebuilt.push({ seq: 2, direction: 'OUT', label: 'Punch Out', timestamp: new Date(attendance.lunch_out_punch).toISOString() });
+      if (attendance.lunch_in_punch) rebuilt.push({ seq: 3, direction: 'IN', label: 'Punch In', timestamp: new Date(attendance.lunch_in_punch).toISOString() });
+      if (attendance.evening_out_punch) rebuilt.push({ seq: 4, direction: 'OUT', label: 'Punch Out', timestamp: new Date(attendance.evening_out_punch).toISOString() });
+      attendance.punch_logs = JSON.stringify(rebuilt);
+    }
     if (daily_status) attendance.daily_status = daily_status;
 
     // Recalculate hours and overtime
