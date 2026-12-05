@@ -1,5 +1,16 @@
 import bcrypt from 'bcryptjs';
-import { Employee, Shift, SalaryHistory } from '../models/index.js';
+import {
+  Employee,
+  Shift,
+  SalaryHistory,
+  Attendance,
+  Advance,
+  Payroll,
+  SalarySlip,
+  LeaveRequest,
+  LeaveBalance,
+  FaceVerificationLog,
+} from '../models/index.js';
 import { logAudit } from '../services/auditService.js';
 
 export async function getAllEmployees(req, res) {
@@ -486,6 +497,189 @@ export async function enrollFace(req, res) {
       message: `Face profile registered successfully for ${employee.name}`,
       profile_photo: employee.profile_photo,
       rekognition_face_id: employee.rekognition_face_id,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+/**
+ * Soft Delete (Archive) Employee for Audit Retention:
+ * - Marks employee INACTIVE while preserving ALL attendance, payroll, salary, and bonus records in DB.
+ * - Removes active face from live kiosk recognition so ex-employee cannot punch in.
+ */
+export async function softDeleteEmployee(req, res) {
+  try {
+    const employee = await Employee.findByPk(req.params.id);
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Employee not found' });
+    }
+
+    const oldData = { status: employee.status, hasFace: Boolean(employee.rekognition_face_id) };
+
+    if (employee.rekognition_face_id) {
+      try {
+        const { deleteEmployeeFace } = await import('../services/awsRekognitionService.js');
+        await deleteEmployeeFace(employee.rekognition_face_id);
+      } catch (e) {
+        console.warn('Face removal during soft delete warning:', e.message);
+      }
+      employee.rekognition_face_id = null;
+      employee.face_id_ref = null;
+    }
+
+    employee.status = 'INACTIVE';
+    await employee.save();
+
+    await logAudit({
+      admin_id: req.user?.id,
+      action: 'SOFT_DELETE_EMPLOYEE',
+      module: 'EMPLOYEE',
+      record_id: employee.id,
+      old_value: oldData,
+      new_value: {
+        status: 'INACTIVE',
+        archivedForAudit: true,
+        reason: req.body?.reason || 'Employee exited company (archived for audit)',
+      },
+      req,
+    });
+
+    return res.json({
+      success: true,
+      message: `${employee.name} (${employee.employee_code}) archived (soft-deleted). Historical records retained for audit.`,
+      employee: {
+        id: employee.id,
+        name: employee.name,
+        employee_code: employee.employee_code,
+        status: employee.status,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+/**
+ * Restore a Soft-Deleted Employee back to ACTIVE status
+ */
+export async function restoreEmployee(req, res) {
+  try {
+    const employee = await Employee.findByPk(req.params.id);
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Employee not found' });
+    }
+
+    employee.status = 'ACTIVE';
+    await employee.save();
+
+    await logAudit({
+      admin_id: req.user?.id,
+      action: 'RESTORE_EMPLOYEE',
+      module: 'EMPLOYEE',
+      record_id: employee.id,
+      new_value: { status: 'ACTIVE' },
+      req,
+    });
+
+    return res.json({
+      success: true,
+      message: `${employee.name} (${employee.employee_code}) restored to Active status.`,
+      employee: {
+        id: employee.id,
+        name: employee.name,
+        employee_code: employee.employee_code,
+        status: employee.status,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+/**
+ * Hard Delete (Permanent Removal) of an Individual Employee:
+ * Permanently removes face from recognition collection, S3 photo, related records, and employee row.
+ */
+export async function hardDeleteEmployee(req, res) {
+  try {
+    const employee = await Employee.findByPk(req.params.id);
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Employee not found' });
+    }
+
+    const snapshot = {
+      id: employee.id,
+      name: employee.name,
+      employee_code: employee.employee_code,
+      department: employee.department,
+      status: employee.status,
+    };
+
+    // 1. Delete face from recognition collection
+    if (employee.rekognition_face_id) {
+      try {
+        const { deleteEmployeeFace } = await import('../services/awsRekognitionService.js');
+        await deleteEmployeeFace(employee.rekognition_face_id);
+      } catch (e) {
+        console.warn('Face cleanup warning during hard delete:', e.message);
+      }
+    }
+
+    // 2. Delete S3 profile photo if present
+    if (employee.profile_photo && employee.profile_photo.includes('.amazonaws.com/')) {
+      try {
+        const { S3Client, DeleteObjectCommand } = await import('@aws-sdk/client-s3');
+        const bucket = process.env.AWS_S3_BUCKET || 'sptech-attendance-photos-0416';
+        const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'ap-south-1';
+        const config = { region };
+        if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
+          config.credentials = {
+            accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+            secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+            ...(process.env.AWS_SESSION_TOKEN ? { sessionToken: process.env.AWS_SESSION_TOKEN } : {}),
+          };
+        }
+        const key = employee.profile_photo.split('.amazonaws.com/')[1];
+        if (key) {
+          const s3 = new S3Client(config);
+          await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+        }
+      } catch (e) {
+        console.warn('S3 cleanup warning during hard delete:', e.message);
+      }
+    }
+
+    // 3. Delete dependent child records cleanly (order respects FK constraints)
+    const empPayrolls = await Payroll.findAll({ where: { employee_id: employee.id }, attributes: ['id'] });
+    const payrollIds = empPayrolls.map((p) => p.id);
+    if (payrollIds.length > 0) {
+      await SalarySlip.destroy({ where: { payroll_id: payrollIds } });
+    }
+    await Advance.destroy({ where: { employee_id: employee.id } });
+    await Payroll.destroy({ where: { employee_id: employee.id } });
+    await SalaryHistory.destroy({ where: { employee_id: employee.id } });
+    await LeaveRequest.destroy({ where: { employee_id: employee.id } });
+    await LeaveBalance.destroy({ where: { employee_id: employee.id } });
+    await FaceVerificationLog.destroy({ where: { employee_id: employee.id } });
+    await Attendance.destroy({ where: { employee_id: employee.id } });
+
+    // 4. Delete Employee record permanently
+    await employee.destroy();
+
+    await logAudit({
+      admin_id: req.user?.id,
+      action: 'HARD_DELETE_EMPLOYEE',
+      module: 'EMPLOYEE',
+      record_id: snapshot.id,
+      old_value: snapshot,
+      new_value: { permanentlyDeleted: true },
+      req,
+    });
+
+    return res.json({
+      success: true,
+      message: `${snapshot.name} (${snapshot.employee_code}) permanently deleted.`,
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

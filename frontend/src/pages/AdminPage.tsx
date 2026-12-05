@@ -69,6 +69,7 @@ export const AdminPage: React.FC = () => {
 
   // Entities
   const [employees, setEmployees] = useState<any[]>([]);
+  const [employeeStatusFilter, setEmployeeStatusFilter] = useState<'ACTIVE' | 'INACTIVE' | 'ALL'>('ACTIVE');
   const [attendances, setAttendances] = useState<any[]>([]);
   const [kiosks, setKiosks] = useState<any[]>([]);
   const [shifts, setShifts] = useState<any[]>([]);
@@ -515,18 +516,93 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  // Wipe All Employee & Attendance Data
-  const handleWipeAllData = async () => {
-    const confirmText = prompt("Type 'WIPE' to delete all employee records, biometric templates, and attendance data:");
-    if (confirmText !== 'WIPE') return;
+  // Soft Delete (Archive for Audit — keeps all attendance/payroll/bonus history in DB)
+  const handleSoftDeleteEmployee = async (emp: any) => {
+    const ok = confirm(
+      `Soft Delete (Archive) ${emp.name} (${emp.employee_code})?\n\nThey will be deactivated from Kiosk attendance, while all their attendance, payroll, and bonus records remain safely in the database for audit.`
+    );
+    if (!ok) return;
     try {
-      const res = await apiRequest('/admin/wipe-data', { method: 'POST' });
+      const res = await apiRequest(`/employees/${emp.id}/soft-delete`, {
+        method: 'PATCH',
+        body: JSON.stringify({ reason: 'Archived by Admin for audit retention' }),
+      });
       if (res.success) {
-        alert('All employee data and attendance records wiped clean successfully!');
         loadData();
       }
     } catch (err: any) {
-      alert(err.message || 'Wipe failed');
+      alert(err.message || 'Soft delete failed');
+    }
+  };
+
+  // Restore Soft-Deleted Employee
+  const handleRestoreEmployee = async (emp: any) => {
+    const ok = confirm(`Restore ${emp.name} (${emp.employee_code}) back to Active status?`);
+    if (!ok) return;
+    try {
+      const res = await apiRequest(`/employees/${emp.id}/restore`, {
+        method: 'PATCH',
+      });
+      if (res.success) {
+        loadData();
+      }
+    } catch (err: any) {
+      alert(err.message || 'Restore failed');
+    }
+  };
+
+  // Hard Delete (Permanent Deletion — removes employee and all associated records permanently)
+  const handleHardDeleteEmployee = async (emp: any) => {
+    const typed = prompt(
+      `PERMANENT HARD DELETE for ${emp.name} (${emp.employee_code}).\nThis permanently removes the employee and all their attendance/payroll records from the database.\n\nType "${emp.employee_code}" to confirm:`
+    );
+    if (!typed || typed.trim().toUpperCase() !== String(emp.employee_code).toUpperCase()) return;
+    try {
+      const res = await apiRequest(`/employees/${emp.id}`, {
+        method: 'DELETE',
+      });
+      if (res.success) {
+        loadData();
+      }
+    } catch (err: any) {
+      alert(err.message || 'Hard delete failed');
+    }
+  };
+
+  // Authenticated Attendance CSV Export (Works for Daily Log Date or Monthly View)
+  const handleExportAttendanceCsv = async () => {
+    try {
+      const token = getStoredToken();
+      let query = 'format=csv';
+      let filename = `attendance_${attendanceDate}.csv`;
+
+      if (attendanceViewMode === 'heatmap') {
+        query += `&month=${heatmapMonth}`;
+        if (selectedWorkerId) query += `&employee_id=${selectedWorkerId}`;
+        filename = `attendance_${heatmapMonth}${selectedWorkerId ? `_emp${selectedWorkerId}` : ''}.csv`;
+      } else {
+        query += `&date=${attendanceDate}`;
+      }
+
+      const res = await fetch(`/api/reports/attendance?${query}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `Export failed (${res.status})`);
+      }
+
+      const blob = await res.blob();
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err: any) {
+      alert(err.message || 'Failed to export attendance CSV');
     }
   };
 
@@ -953,20 +1029,51 @@ export const AdminPage: React.FC = () => {
         )}
 
         {/* 2. EMPLOYEES TAB */}
-        {activeTab === 'employees' && (
+        {activeTab === 'employees' && (() => {
+          const activeCount = employees.filter((e) => e.status === 'ACTIVE').length;
+          const archivedCount = employees.filter((e) => e.status !== 'ACTIVE').length;
+          const filteredEmployees = employees.filter((e) => {
+            if (employeeStatusFilter === 'ACTIVE') return e.status === 'ACTIVE';
+            if (employeeStatusFilter === 'INACTIVE') return e.status !== 'ACTIVE';
+            return true;
+          });
+
+          return (
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <h1 className="text-2xl font-bold text-[#1A1D23] tracking-tight">Employees</h1>
-              <div className="flex items-center space-x-2.5">
-                <button
-                  type="button"
-                  onClick={handleWipeAllData}
-                  className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-semibold flex items-center space-x-1.5 transition cursor-pointer shadow-2xs"
-                  title="Wipe all employees and attendance data"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Wipe All Data</span>
-                </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Clean Filter Toggle: Active | Archived (Soft Deleted) | All */}
+                <div className="flex bg-[#F7F8FA] p-1 rounded-xl border border-[#E4E7EB] text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setEmployeeStatusFilter('ACTIVE')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
+                      employeeStatusFilter === 'ACTIVE' ? 'bg-[#1A73C7] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-800'
+                    }`}
+                  >
+                    Active ({activeCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEmployeeStatusFilter('INACTIVE')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
+                      employeeStatusFilter === 'INACTIVE' ? 'bg-[#1A73C7] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-800'
+                    }`}
+                  >
+                    Archived ({archivedCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEmployeeStatusFilter('ALL')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
+                      employeeStatusFilter === 'ALL' ? 'bg-[#1A73C7] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-800'
+                    }`}
+                  >
+                    All ({employees.length})
+                  </button>
+                </div>
+
                 <button
                   onClick={() => {
                     setEditingEmpId(null);
@@ -998,7 +1105,7 @@ export const AdminPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E4E7EB]">
-                  {employees.map((emp) => (
+                  {filteredEmployees.map((emp) => (
                     <tr key={emp.id} className="hover:bg-[#F7F8FA] transition">
                       <td className="p-3.5 font-mono text-[#0F4C81] font-bold">{emp.employee_code}</td>
                       <td className="p-3.5">
@@ -1059,83 +1166,145 @@ export const AdminPage: React.FC = () => {
                       </td>
                       <td className="p-3.5">
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          emp.status === 'ACTIVE' ? 'bg-sky-50 text-[#1A73C7]' : 'bg-slate-100 text-slate-500'
+                          emp.status === 'ACTIVE' ? 'bg-sky-50 text-[#1A73C7]' : 'bg-amber-50 text-amber-700 border border-amber-200'
                         }`}>
-                          {emp.status}
+                          {emp.status === 'ACTIVE' ? 'ACTIVE' : 'ARCHIVED'}
                         </span>
                       </td>
                       <td className="p-3.5 text-right space-x-1.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openEditEmployeeModal(emp)}
-                          className="px-2.5 py-1 rounded-lg bg-[#1A73C7] hover:bg-[#0F4C81] text-white text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
-                          title="Edit employee details & assign Job/Payroll"
-                        >
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          onClick={() => {
-                            setSelectedEmpForProfile(emp);
-                            setShowEmpProfileModal(true);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-slate-700 text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
-                          title="View complete onboarding profile"
-                        >
-                          <Eye className="w-3 h-3 text-[#1A73C7]" />
-                          <span>Profile</span>
-                        </button>
-                        <button
-                          onClick={() => {
-                            setSelectedEmpForEnroll(emp);
-                            setShowEnrollModal(true);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-[#1A73C7] text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
-                        >
-                          <Camera className="w-3 h-3" />
-                          <span>{emp.has_face_enrolled ? 'Re-enroll' : 'Enroll Face'}</span>
-                        </button>
-                        <button
-                          onClick={async () => {
-                            setSelectedEmpForSalary(emp);
-                            const today = new Date().toISOString().split('T')[0];
-                            const nextYear = new Date();
-                            nextYear.setFullYear(nextYear.getFullYear() + 1);
-                            const nextYearStr = nextYear.toISOString().split('T')[0];
+                        {emp.status === 'ACTIVE' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditEmployeeModal(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-[#1A73C7] hover:bg-[#0F4C81] text-white text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
+                              title="Edit employee details & assign Job/Payroll"
+                            >
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              onClick={() => {
+                                setSelectedEmpForProfile(emp);
+                                setShowEmpProfileModal(true);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-slate-700 text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
+                              title="View complete onboarding profile"
+                            >
+                              <Eye className="w-3 h-3 text-[#1A73C7]" />
+                              <span>Profile</span>
+                            </button>
+                            <button
+                              onClick={() => {
+                                setSelectedEmpForEnroll(emp);
+                                setShowEnrollModal(true);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-[#1A73C7] text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
+                            >
+                              <Camera className="w-3 h-3" />
+                              <span>{emp.has_face_enrolled ? 'Re-enroll' : 'Enroll Face'}</span>
+                            </button>
+                            <button
+                              onClick={async () => {
+                                setSelectedEmpForSalary(emp);
+                                const today = new Date().toISOString().split('T')[0];
+                                const nextYear = new Date();
+                                nextYear.setFullYear(nextYear.getFullYear() + 1);
+                                const nextYearStr = nextYear.toISOString().split('T')[0];
 
-                            setSalaryForm({
-                              new_rate: emp.salary_per_hour,
-                              effective_from: today,
-                              effective_to: nextYearStr,
-                              reason: '',
-                            });
-                            setShowSalaryReviseModal(true);
-                            setShowHistoryView(false);
+                                setSalaryForm({
+                                  new_rate: emp.salary_per_hour,
+                                  effective_from: today,
+                                  effective_to: nextYearStr,
+                                  reason: '',
+                                });
+                                setShowSalaryReviseModal(true);
+                                setShowHistoryView(false);
 
-                            setLoadingSalaryHistory(true);
-                            try {
-                              const res = await apiRequest(`/salary-history?employee_id=${emp.id}`);
-                              if (res.success) {
-                                setSelectedEmpSalaryHistory(res.history || []);
-                              }
-                            } catch (e) {
-                              console.warn(e);
-                            } finally {
-                              setLoadingSalaryHistory(false);
-                            }
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-slate-700 text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
-                        >
-                          <DollarSign className="w-3 h-3" />
-                          <span>Revise Salary</span>
-                        </button>
+                                setLoadingSalaryHistory(true);
+                                try {
+                                  const res = await apiRequest(`/salary-history?employee_id=${emp.id}`);
+                                  if (res.success) {
+                                    setSelectedEmpSalaryHistory(res.history || []);
+                                  }
+                                } catch (e) {
+                                  console.warn(e);
+                                } finally {
+                                  setLoadingSalaryHistory(false);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-slate-700 text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
+                            >
+                              <DollarSign className="w-3 h-3" />
+                              <span>Revise Salary</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSoftDeleteEmployee(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1"
+                              title="Soft Delete (Archive for audit — preserves all records)"
+                            >
+                              <span>Soft Delete</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleHardDeleteEmployee(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1"
+                              title="Hard Delete (Permanently remove employee and all records)"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Hard Delete</span>
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              onClick={() => {
+                                setSelectedEmpForProfile(emp);
+                                setShowEmpProfileModal(true);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-slate-700 text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1 shadow-2xs"
+                              title="View archived employee profile for audit"
+                            >
+                              <Eye className="w-3 h-3 text-[#1A73C7]" />
+                              <span>Profile</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreEmployee(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1"
+                              title="Restore employee to Active status"
+                            >
+                              <span>Restore</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleHardDeleteEmployee(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-semibold transition cursor-pointer inline-flex items-center space-x-1"
+                              title="Hard Delete (Permanently remove employee and all records)"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Hard Delete</span>
+                            </button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   ))}
+                  {filteredEmployees.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center text-slate-400">
+                        {employeeStatusFilter === 'INACTIVE'
+                          ? 'No archived (soft-deleted) employees.'
+                          : 'No employees found.'}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* 3. ATTENDANCE TAB */}
         {activeTab === 'attendance' && (
@@ -1175,25 +1344,24 @@ export const AdminPage: React.FC = () => {
                 </div>
 
                 {attendanceViewMode === 'today' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminManualPunchModal(true)}
-                      className="px-3.5 py-1.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>Manual Punch</span>
-                    </button>
-                    <a
-                      href="/api/reports/attendance?format=csv"
-                      download
-                      className="px-3.5 py-1.5 rounded-xl bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-xs font-semibold text-[#0F4C81] flex items-center space-x-1.5 transition shadow-2xs"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>Export CSV</span>
-                    </a>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminManualPunchModal(true)}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Manual Punch</span>
+                  </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={handleExportAttendanceCsv}
+                  className="px-3.5 py-1.5 rounded-xl bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-xs font-semibold text-[#0F4C81] flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Export CSV</span>
+                </button>
               </div>
             </div>
 

@@ -55,7 +55,9 @@ export async function calculateRangeBonus({
     throw new Error('Invalid month range: startMonth must be before or equal to endMonth');
   }
 
-  const empWhere = { status: 'ACTIVE' };
+  // For audit accuracy, individual employee queries include soft-deleted (INACTIVE) staff;
+  // company-wide queries include active staff plus any soft-deleted staff who have records in the period
+  const empWhere = {};
   if (employeeId) {
     empWhere.id = employeeId;
   }
@@ -145,6 +147,11 @@ export async function calculateRangeBonus({
     periodEligibleBaseSalary = Math.round(periodEligibleBaseSalary * 100) / 100;
     periodOtSalary = Math.round(periodOtSalary * 100) / 100;
     periodGrossTotalSalary = Math.round(periodGrossTotalSalary * 100) / 100;
+
+    // Skip archived (INACTIVE) ex-employees in company-wide report if they had zero activity during this period
+    if (!employeeId && emp.status !== 'ACTIVE' && periodDaysWorked === 0 && periodEligibleBaseSalary === 0) {
+      continue;
+    }
 
     // Standard Bonus Formula: (Eligible Base Salary * Bonus % / 100) + Bonus Incentive
     // Overtime (periodOtSalary) is strictly excluded!

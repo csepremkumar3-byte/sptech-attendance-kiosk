@@ -35,6 +35,9 @@ router.get('/employees', authenticate, requireAdmin, empCtrl.getAllEmployees);
 router.get('/employees/:id', authenticate, requireAdmin, empCtrl.getEmployeeById);
 router.post('/employees', authenticate, requireAdmin, empCtrl.createEmployee);
 router.put('/employees/:id', authenticate, requireAdmin, empCtrl.updateEmployee);
+router.patch('/employees/:id/soft-delete', authenticate, requireAdmin, empCtrl.softDeleteEmployee);
+router.patch('/employees/:id/restore', authenticate, requireAdmin, empCtrl.restoreEmployee);
+router.delete('/employees/:id', authenticate, requireAdmin, empCtrl.hardDeleteEmployee);
 router.post('/employees/:id/face', authenticate, requireAdmin, empCtrl.enrollFace);
 router.post('/employees/:id/enroll-face', authenticate, requireAdmin, empCtrl.enrollFace);
 

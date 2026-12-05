@@ -57,8 +57,8 @@ export async function getDashboardStats(req, res) {
       });
     }
 
-    // 7. Department Attendance Breakdown
-    const employees = await Employee.findAll({ attributes: ['id', 'department'] });
+    // 7. Department Attendance Breakdown (active employees only)
+    const employees = await Employee.findAll({ where: { status: 'ACTIVE' }, attributes: ['id', 'department'] });
     const deptMap = {};
     employees.forEach(e => {
       const dept = e.department || 'General';
@@ -92,41 +92,114 @@ export async function getDashboardStats(req, res) {
   }
 }
 
+function formatIstTime(dt) {
+  if (!dt) return '';
+  return new Date(dt).toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata',
+  });
+}
+
+function escapeCsvCell(val) {
+  const s = val === null || val === undefined ? '' : String(val);
+  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
 export async function getAttendanceReport(req, res) {
   try {
-    const { startDate, endDate, format } = req.query;
+    const { date, month, startDate, endDate, employee_id, format } = req.query;
     const where = {};
-    if (startDate && endDate) {
+
+    if (employee_id) {
+      where.employee_id = parseInt(employee_id, 10);
+    }
+
+    if (date) {
+      where.date = date;
+    } else if (month && /^\d{4}-\d{2}$/.test(month)) {
+      const [y, m] = month.split('-').map(Number);
+      const lastDay = new Date(y, m, 0).getDate();
+      where.date = { [Op.between]: [`${month}-01`, `${month}-${String(lastDay).padStart(2, '0')}`] };
+    } else if (startDate && endDate) {
       where.date = { [Op.between]: [startDate, endDate] };
     }
 
     const records = await Attendance.findAll({
       where,
-      include: [{ model: Employee, as: 'employee', attributes: ['id', 'name', 'employee_code', 'department'] }],
-      order: [['date', 'DESC']]
+      include: [{ model: Employee, as: 'employee', attributes: ['id', 'name', 'employee_code', 'department', 'status'] }],
+      order: [['date', 'DESC'], ['id', 'DESC']]
     });
 
     if (format === 'csv') {
-      const headers = ['Date,Employee Code,Employee Name,Department,Status,Morning In,Lunch Out,Lunch In,Evening Out,Hours Worked,OT Hours\n'];
-      const rows = records.map(r => {
+      const headerRow = [
+        'Date',
+        'Employee Code',
+        'Employee Name',
+        'Department',
+        'Employee Status',
+        'Daily Status',
+        'Morning In',
+        'All Punch Logs (IST)',
+        'Latest Out',
+        'Worked Hours',
+        'OT Hours',
+        'Permission Hours',
+        'Office Slip No',
+        'Office Slip Hours',
+        'Shortfall Hours',
+        'Adjustment Note',
+      ].join(',');
+
+      const rows = records.map((r) => {
+        let parsedLogs = [];
+        if (r.punch_logs) {
+          try {
+            const raw = typeof r.punch_logs === 'string' ? JSON.parse(r.punch_logs) : r.punch_logs;
+            if (Array.isArray(raw)) parsedLogs = raw;
+          } catch {
+            parsedLogs = [];
+          }
+        }
+        const logsText = parsedLogs.length > 0
+          ? parsedLogs.map((l) => `${l.direction} ${formatIstTime(l.timestamp)}`).join(' | ')
+          : [
+              r.morning_in_punch ? `IN ${formatIstTime(r.morning_in_punch)}` : '',
+              r.lunch_out_punch ? `OUT ${formatIstTime(r.lunch_out_punch)}` : '',
+              r.lunch_in_punch ? `IN ${formatIstTime(r.lunch_in_punch)}` : '',
+              r.evening_out_punch ? `OUT ${formatIstTime(r.evening_out_punch)}` : '',
+            ].filter(Boolean).join(' | ');
+
+        const latestOut = [...parsedLogs].reverse().find((l) => l.direction === 'OUT')?.timestamp || r.evening_out_punch;
+
         return [
-          r.date,
-          r.employee?.employee_code || '',
-          `"${r.employee?.name || ''}"`,
-          `"${r.employee?.department || ''}"`,
-          r.daily_status,
-          r.morning_in_punch ? new Date(r.morning_in_punch).toLocaleTimeString() : '',
-          r.lunch_out_punch ? new Date(r.lunch_out_punch).toLocaleTimeString() : '',
-          r.lunch_in_punch ? new Date(r.lunch_in_punch).toLocaleTimeString() : '',
-          r.evening_out_punch ? new Date(r.evening_out_punch).toLocaleTimeString() : '',
-          r.hours_worked,
-          r.ot_hours
+          escapeCsvCell(r.date),
+          escapeCsvCell(r.employee?.employee_code || ''),
+          escapeCsvCell(r.employee?.name || ''),
+          escapeCsvCell(r.employee?.department || ''),
+          escapeCsvCell(r.employee?.status || 'ACTIVE'),
+          escapeCsvCell(r.daily_status || ''),
+          escapeCsvCell(formatIstTime(r.morning_in_punch)),
+          escapeCsvCell(logsText),
+          escapeCsvCell(formatIstTime(latestOut)),
+          escapeCsvCell(r.hours_worked ?? 0),
+          escapeCsvCell(r.ot_hours ?? 0),
+          escapeCsvCell(r.permission_hours ?? 0),
+          escapeCsvCell(r.office_slip_no || ''),
+          escapeCsvCell(r.office_slip_hours ?? 0),
+          escapeCsvCell(r.shortfall_hours ?? 0),
+          escapeCsvCell(r.override_reason || ''),
         ].join(',');
       });
 
-      res.setHeader('Content-Type', 'text/csv');
-      res.setHeader('Content-Disposition', 'attachment; filename=attendance_report.csv');
-      return res.send(headers.concat(rows).join('\n'));
+      const fileSuffix = date || month || (startDate && endDate ? `${startDate}_to_${endDate}` : 'all');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="attendance_report_${fileSuffix}.csv"`);
+      return res.send([headerRow, ...rows].join('\n'));
     }
 
     return res.json({ success: true, count: records.length, records });
