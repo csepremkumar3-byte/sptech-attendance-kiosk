@@ -141,6 +141,7 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
   return {
     employee,
     month: monthStr,
+    isPartTime,
     summary: {
       employmentType: isPartTime ? 'PART_TIME' : 'FULL_TIME',
       presentDays,
