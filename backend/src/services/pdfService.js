@@ -44,6 +44,12 @@ function numberToWords(num) {
   return (words.trim() + ' Rupees Only').replace(/\s+/g, ' ');
 }
 
+export function getSalarySlipDir() {
+  return process.env.AWS_EXECUTION_ENV
+    ? '/tmp/salary-slips'
+    : path.resolve(__dirname, '../../../uploads/salary-slips');
+}
+
 export async function generateSalarySlipPdf(payrollId) {
   const payroll = await Payroll.findByPk(payrollId, {
     include: [
@@ -85,7 +91,7 @@ export async function generateSalarySlipPdf(payrollId) {
     otHours += (a.ot_hours || 0);
   }
 
-  const uploadDir = path.resolve(__dirname, '../../../uploads/salary-slips');
+  const uploadDir = getSalarySlipDir();
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
   }

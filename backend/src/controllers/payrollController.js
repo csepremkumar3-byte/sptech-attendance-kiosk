@@ -3,7 +3,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { Payroll, Employee, Shift, SalarySlip, Admin } from '../models/index.js';
 import { calculateEmployeeMonthlyPayroll, processPayrollRecord } from '../services/payrollService.js';
-import { generateSalarySlipPdf } from '../services/pdfService.js';
+import { generateSalarySlipPdf, getSalarySlipDir } from '../services/pdfService.js';
 import { logAudit } from '../services/auditService.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -153,7 +153,7 @@ export async function downloadSalarySlip(req, res) {
       slip = await generateSalarySlipPdf(payrollId);
     }
 
-    const uploadDir = path.resolve(__dirname, '../../../uploads/salary-slips');
+    const uploadDir = getSalarySlipDir();
     const fileName = `salary_slip_${payroll.employee?.employee_code || 'EMP'}_${payroll.month}.pdf`;
     let filePath = path.join(uploadDir, path.basename(slip.pdf_url));
 
@@ -162,9 +162,10 @@ export async function downloadSalarySlip(req, res) {
       filePath = path.join(uploadDir, path.basename(slip.pdf_url));
     }
 
+    const pdfBuffer = fs.readFileSync(filePath);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-    return res.download(filePath, fileName);
+    return res.send(pdfBuffer);
   } catch (err) {
     console.error('Download salary slip error:', err);
     return res.status(500).json({ success: false, message: err.message });
