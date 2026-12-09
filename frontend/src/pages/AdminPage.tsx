@@ -3505,7 +3505,7 @@ export const AdminPage: React.FC = () => {
                 e.preventDefault();
                 const parsedOt =
                   shiftForm.ot_rate_multiplier === ''
-                    ? 0
+                    ? 1.0
                     : parseFloat(String(shiftForm.ot_rate_multiplier));
                 if (Number.isNaN(parsedOt) || parsedOt < 0) {
                   alert('OT multiplier must be 0 or greater.');
@@ -3596,13 +3596,12 @@ export const AdminPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-slate-600 mb-1 font-semibold">Overtime Multiplier (Enter 0 for No OT)</label>
+                <label className="block text-slate-600 mb-1 font-semibold">Overtime Multiplier (Default: 1.0x • Enter 0 for No OT)</label>
                 <input
                   type="number"
                   min="0"
                   step="0.1"
-                  required
-                  placeholder="0 or 1.0"
+                  placeholder="1.0"
                   value={shiftForm.ot_rate_multiplier}
                   onChange={(e) => setShiftForm({ ...shiftForm, ot_rate_multiplier: e.target.value })}
                   className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"

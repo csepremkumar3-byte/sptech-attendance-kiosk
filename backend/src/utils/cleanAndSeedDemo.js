@@ -105,32 +105,32 @@ async function cleanAndSeed() {
       console.log('✓ Admin account exists: admin');
     }
 
-    // 4. Seed Standard 3 Shifts
+    // 4. Seed Standard 3 General Shifts (1.0x OT Default)
     const shift1 = await Shift.create({
-      shift_name: 'Shift 1 (7:00 AM - 3:00 PM)',
+      shift_name: '1st Shift (7:00 AM - 3:30 PM)',
       morning_in: '07:00:00',
-      lunch_out: '11:00:00',
-      lunch_in: '11:30:00',
-      evening_out: '15:00:00',
-      ot_rate_multiplier: 1.5,
+      lunch_out: '11:30:00',
+      lunch_in: '12:00:00',
+      evening_out: '15:30:00',
+      ot_rate_multiplier: 1.0,
     });
 
     const shift2 = await Shift.create({
-      shift_name: 'Shift 2 (3:00 PM - 11:00 PM)',
-      morning_in: '15:00:00',
-      lunch_out: '19:00:00',
-      lunch_in: '19:30:00',
-      evening_out: '23:00:00',
-      ot_rate_multiplier: 1.5,
+      shift_name: '2nd Shift (8:30 AM - 5:00 PM)',
+      morning_in: '08:30:00',
+      lunch_out: '12:30:00',
+      lunch_in: '13:00:00',
+      evening_out: '17:00:00',
+      ot_rate_multiplier: 1.0,
     });
 
     const shift3 = await Shift.create({
-      shift_name: 'Shift 3 (11:00 PM - 7:00 AM)',
-      morning_in: '23:00:00',
-      lunch_out: '03:00:00',
-      lunch_in: '03:30:00',
-      evening_out: '07:00:00',
-      ot_rate_multiplier: 1.5,
+      shift_name: '3rd Shift (9:00 AM - 5:30 PM)',
+      morning_in: '09:00:00',
+      lunch_out: '13:00:00',
+      lunch_in: '13:30:00',
+      evening_out: '17:30:00',
+      ot_rate_multiplier: 1.0,
     });
     console.log('✓ 3 Industrial Shifts seeded (Shift 1, Shift 2, Shift 3)');
 
