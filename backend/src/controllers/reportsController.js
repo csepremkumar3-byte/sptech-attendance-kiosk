@@ -1,5 +1,6 @@
 import { Op } from 'sequelize';
 import ExcelJS from 'exceljs';
+import PDFDocument from 'pdfkit';
 import { Employee, Attendance, Kiosk, Payroll, LeaveRequest, Shift } from '../models/index.js';
 import { calculateEmployeeMonthlyPayroll } from '../services/payrollService.js';
 
@@ -386,11 +387,13 @@ export async function exportAttendanceExcel(req, res) {
       });
     }
 
-    const buffer = await wb.xlsx.writeBuffer();
+    const buffer = Buffer.from(await wb.xlsx.writeBuffer());
     const scope = employee_id ? `emp${employee_id}_${periodLabel}` : periodLabel;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="SPTech_Attendance_${scope}.xlsx"`);
-    return res.send(Buffer.from(buffer));
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(buffer);
   } catch (err) {
     console.error('Attendance Excel export error:', err);
     return res.status(500).json({ success: false, message: err.message });
@@ -492,13 +495,347 @@ export async function exportSalaryExcel(req, res) {
     totalRow.font = { bold: true };
     totalRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
 
-    const buffer = await wb.xlsx.writeBuffer();
+    const buffer = Buffer.from(await wb.xlsx.writeBuffer());
     const scope = employee_id ? `emp${employee_id}_${month}` : month;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="SPTech_Salary_Report_${scope}.xlsx"`);
-    return res.send(Buffer.from(buffer));
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(buffer);
   } catch (err) {
     console.error('Salary Excel export error:', err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+/**
+ * Helper to draw a clean corporate PDF table with automatic page breaks
+ */
+function drawPdfTable(doc, title, headers, rows, colWidths) {
+  const startX = 32;
+  const pageBottom = doc.page.height - 42;
+  const totalWidth = colWidths.reduce((a, b) => a + b, 0);
+
+  const drawHeader = (y) => {
+    doc.rect(startX, y, totalWidth, 20).fill('#0f4c81');
+    doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(7.5);
+    let cx = startX;
+    headers.forEach((h, i) => {
+      doc.text(h, cx + 3, y + 6, { width: colWidths[i] - 6, align: i >= 3 ? 'right' : 'left', ellipsis: true, lineBreak: false });
+      cx += colWidths[i];
+    });
+    return y + 20;
+  };
+
+  if (doc.y > pageBottom - 55) doc.addPage();
+  doc.fillColor('#0f4c81').font('Helvetica-Bold').fontSize(10.5).text(title, startX, doc.y);
+  doc.moveDown(0.35);
+
+  let y = drawHeader(doc.y);
+  doc.font('Helvetica').fontSize(7.5);
+
+  if (rows.length === 0) {
+    doc.rect(startX, y, totalWidth, 20).fillAndStroke('#f8fafc', '#e2e8f0');
+    doc.fillColor('#64748b').text('No records found for this period.', startX + 8, y + 6);
+    doc.y = y + 26;
+    return;
+  }
+
+  rows.forEach((row, rIdx) => {
+    if (y > pageBottom - 20) {
+      doc.addPage();
+      y = drawHeader(36);
+      doc.font('Helvetica').fontSize(7.5);
+    }
+
+    const isTotal = row.__isTotal === true;
+    const bg = isTotal ? '#e2e8f0' : rIdx % 2 === 0 ? '#ffffff' : '#f8fafc';
+    doc.rect(startX, y, totalWidth, 18).fillAndStroke(bg, '#e2e8f0');
+    doc.fillColor('#0f172a').font(isTotal ? 'Helvetica-Bold' : 'Helvetica').fontSize(7.5);
+
+    let cx = startX;
+    row.cells.forEach((val, i) => {
+      doc.text(String(val ?? ''), cx + 3, y + 5, {
+        width: colWidths[i] - 6,
+        align: i >= 3 ? 'right' : 'left',
+        ellipsis: true,
+        lineBreak: false,
+      });
+      cx += colWidths[i];
+    });
+    y += 18;
+  });
+
+  doc.y = y + 14;
+}
+
+/**
+ * PDF (.pdf) Export: Individual or All Employees In/Out Log & Working Days Summary
+ */
+export async function exportAttendancePdf(req, res) {
+  try {
+    const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    const { month = todayIst.slice(0, 7), date, startDate, endDate, employee_id } = req.query;
+
+    const where = {};
+    if (employee_id) where.employee_id = parseInt(employee_id, 10);
+
+    let periodLabel = month;
+    if (date) {
+      where.date = date;
+      periodLabel = date;
+    } else if (startDate && endDate) {
+      where.date = { [Op.between]: [startDate, endDate] };
+      periodLabel = `${startDate}_to_${endDate}`;
+    } else if (month && /^\d{4}-\d{2}$/.test(month)) {
+      const [y, m] = month.split('-').map(Number);
+      const lastDay = new Date(y, m, 0).getDate();
+      where.date = { [Op.between]: [`${month}-01`, `${month}-${String(lastDay).padStart(2, '0')}`] };
+    }
+
+    const records = await Attendance.findAll({
+      where,
+      include: [
+        { model: Employee, as: 'employee', attributes: ['id', 'name', 'employee_code', 'department', 'employment_type', 'status'] },
+        { model: Shift, as: 'shift', attributes: ['id', 'shift_name'] },
+      ],
+      order: [['date', 'ASC'], ['employee_id', 'ASC']],
+    });
+
+    const empSummaryMap = new Map();
+    for (const r of records) {
+      const emp = r.employee;
+      if (!emp) continue;
+      if (!empSummaryMap.has(emp.id)) {
+        empSummaryMap.set(emp.id, {
+          code: emp.employee_code,
+          name: emp.name,
+          type: emp.employment_type === 'PART_TIME' ? 'Part-Time' : 'Full-Time',
+          workingDays: 0,
+          sundayCompDays: 0,
+          leaveDays: 0,
+          totalHours: 0,
+          otHours: 0,
+          permissionsUsed: 0,
+          officeSlipHours: 0,
+          shortfallHours: 0,
+        });
+      }
+      const s = empSummaryMap.get(emp.id);
+      const worked = Number(r.hours_worked) || 0;
+      const ot = emp.employment_type === 'PART_TIME' ? 0 : (Number(r.ot_hours) || 0);
+      s.totalHours += worked;
+      s.otHours += ot;
+      s.officeSlipHours += Number(r.office_slip_hours) || 0;
+      s.shortfallHours += Number(r.shortfall_hours) || 0;
+      if (Number(r.permission_hours) > 0) s.permissionsUsed += 1;
+
+      const isSun = r.date ? new Date(r.date + 'T12:00:00+05:30').getDay() === 0 : false;
+      if (emp.employment_type !== 'PART_TIME' && (r.is_sunday_comp || (isSun && worked > 0))) {
+        s.sundayCompDays += 1;
+      }
+      if (r.daily_status === 'PRESENT' || r.daily_status === 'LATE') s.workingDays += 1;
+      else if (r.daily_status === 'HALF_DAY') s.workingDays += 0.5;
+      else if (r.daily_status === 'HALF_DAY_LEAVE') { s.leaveDays += 0.5; if (worked > 0) s.workingDays += 0.5; }
+      else if (r.daily_status === 'LEAVE' || r.daily_status === 'ON_LEAVE') s.leaveDays += 1;
+    }
+
+    const buffer = await new Promise((resolve, reject) => {
+      const doc = new PDFDocument({ margin: 32, size: 'A4', layout: 'landscape' });
+      const chunks = [];
+      doc.on('data', (c) => chunks.push(c));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+
+      doc.fillColor('#0f4c81').font('Helvetica-Bold').fontSize(15).text('SPTech Enterprises Pvt Ltd — Attendance & Working Days Report', 32, 26);
+      doc.fillColor('#475569').font('Helvetica').fontSize(8.5).text(`Period: ${periodLabel}   |   Generated: ${todayIst}`, 32, 46);
+      doc.moveDown(1.1);
+
+      const summaryRows = [...empSummaryMap.values()].map((s) => {
+        const regH = Math.max(0, Math.round((s.totalHours - s.otHours) * 100) / 100);
+        return {
+          cells: [
+            s.code,
+            s.name,
+            s.type,
+            s.workingDays,
+            s.sundayCompDays,
+            s.leaveDays,
+            regH.toFixed(2),
+            s.otHours.toFixed(2),
+            s.totalHours.toFixed(2),
+            s.permissionsUsed,
+            s.officeSlipHours.toFixed(2),
+            s.shortfallHours.toFixed(2),
+          ],
+        };
+      });
+
+      drawPdfTable(
+        doc,
+        '1. Working Days Summary',
+        ['Code', 'Employee Name', 'Type', 'Work Days', 'Sun Comp', 'Leaves', 'Reg Hrs', 'OT Hrs', 'Total Hrs', 'Perms', 'Slip Hrs', 'Shortfall'],
+        summaryRows,
+        [58, 138, 62, 56, 56, 48, 56, 52, 58, 46, 56, 56]
+      );
+
+      const logRows = records.map((r) => {
+        let parsedLogs = [];
+        if (r.punch_logs) {
+          try {
+            const raw = typeof r.punch_logs === 'string' ? JSON.parse(r.punch_logs) : r.punch_logs;
+            if (Array.isArray(raw)) parsedLogs = raw;
+          } catch {
+            parsedLogs = [];
+          }
+        }
+        const latestOut = [...parsedLogs].reverse().find((l) => l.direction === 'OUT')?.timestamp || r.evening_out_punch;
+        return {
+          cells: [
+            r.date,
+            r.employee?.employee_code || '',
+            r.employee?.name || '',
+            r.daily_status || '',
+            formatIstTime(r.morning_in_punch) || '-',
+            formatIstTime(r.lunch_out_punch) || '-',
+            formatIstTime(r.lunch_in_punch) || '-',
+            formatIstTime(latestOut) || '-',
+            Number(r.hours_worked || 0).toFixed(2),
+            (r.employee?.employment_type === 'PART_TIME' ? 0 : Number(r.ot_hours || 0)).toFixed(2),
+            r.is_sunday_comp ? 'Yes' : 'No',
+            Number(r.shortfall_hours || 0).toFixed(2),
+          ],
+        };
+      });
+
+      drawPdfTable(
+        doc,
+        '2. Daily In / Out Punch Log',
+        ['Date', 'Code', 'Employee Name', 'Status', 'Morning In', 'Lunch Out', 'Lunch In', 'Evening Out', 'Worked', 'OT Hrs', 'Sun Comp', 'Shortfall'],
+        logRows,
+        [62, 52, 128, 74, 58, 58, 58, 60, 50, 46, 48, 48]
+      );
+
+      doc.end();
+    });
+
+    const scope = employee_id ? `emp${employee_id}_${periodLabel}` : periodLabel;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="SPTech_Attendance_${scope}.pdf"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(buffer);
+  } catch (err) {
+    console.error('Attendance PDF export error:', err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+/**
+ * PDF (.pdf) Export: Monthly Salary & Working Days Statement (All Employees or Individual Employee)
+ */
+export async function exportSalaryPdf(req, res) {
+  try {
+    const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    const { month = todayIst.slice(0, 7), employee_id } = req.query;
+
+    const where = {};
+    if (employee_id) where.id = parseInt(employee_id, 10);
+
+    const employees = await Employee.findAll({ where, order: [['employee_code', 'ASC']] });
+
+    let totalBase = 0;
+    let totalOt = 0;
+    let totalEpf = 0;
+    let totalAdv = 0;
+    let totalNet = 0;
+
+    const rows = [];
+    for (const emp of employees) {
+      const calc = await calculateEmployeeMonthlyPayroll(emp.id, month);
+      if (!employee_id && emp.status !== 'ACTIVE' && calc.summary.totalWorkedHours === 0 && calc.summary.leaveDays === 0) {
+        continue;
+      }
+
+      const workingDays = calc.summary.presentDays + calc.summary.halfDays * 0.5;
+      totalBase += calc.basePay;
+      totalOt += calc.otPay;
+      totalEpf += calc.epfDeduction;
+      totalAdv += calc.advanceSettlement;
+      totalNet += calc.estimatedTotal;
+
+      rows.push({
+        cells: [
+          emp.employee_code,
+          emp.name,
+          calc.summary.employmentType === 'PART_TIME' ? 'Part-Time' : 'Full-Time',
+          workingDays,
+          calc.summary.sundayCompDays || 0,
+          calc.summary.leaveDays || 0,
+          calc.summary.regularHours.toFixed(1),
+          calc.summary.otHours.toFixed(1),
+          `${calc.summary.hourlyRate}`,
+          calc.basePay.toFixed(2),
+          calc.otPay.toFixed(2),
+          calc.epfDeduction.toFixed(2),
+          calc.advanceSettlement.toFixed(2),
+          calc.estimatedTotal.toFixed(2),
+        ],
+      });
+    }
+
+    if (rows.length > 0) {
+      rows.push({
+        __isTotal: true,
+        cells: [
+          'TOTAL',
+          `${rows.length} Staff`,
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          totalBase.toFixed(2),
+          totalOt.toFixed(2),
+          totalEpf.toFixed(2),
+          totalAdv.toFixed(2),
+          totalNet.toFixed(2),
+        ],
+      });
+    }
+
+    const buffer = await new Promise((resolve, reject) => {
+      const doc = new PDFDocument({ margin: 32, size: 'A4', layout: 'landscape' });
+      const chunks = [];
+      doc.on('data', (c) => chunks.push(c));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+
+      doc.fillColor('#0f4c81').font('Helvetica-Bold').fontSize(15).text('SPTech Enterprises Pvt Ltd — Monthly Salary & Payroll Report', 32, 26);
+      doc.fillColor('#475569').font('Helvetica').fontSize(8.5).text(`Month: ${month}   |   Currency: INR (Rs.)   |   Generated: ${todayIst}`, 32, 46);
+      doc.moveDown(1.1);
+
+      drawPdfTable(
+        doc,
+        `Monthly Salary Statement (${month})`,
+        ['Code', 'Employee Name', 'Type', 'Days', 'SunC', 'Leave', 'Reg H', 'OT H', 'Rate', 'Base (Rs)', 'OT (Rs)', 'EPF (Rs)', 'Adv (Rs)', 'Net (Rs)'],
+        rows,
+        [52, 118, 54, 34, 34, 36, 40, 38, 40, 64, 54, 56, 54, 68]
+      );
+
+      doc.end();
+    });
+
+    const scope = employee_id ? `emp${employee_id}_${month}` : month;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="SPTech_Salary_Report_${scope}.pdf"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(buffer);
+  } catch (err) {
+    console.error('Salary PDF export error:', err);
     return res.status(500).json({ success: false, message: err.message });
   }
 }

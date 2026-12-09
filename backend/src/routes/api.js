@@ -95,12 +95,16 @@ router.get('/salary-slips/:payrollId/download', payCtrl.downloadSalarySlip);
 router.get('/bonus', authenticate, requireAdmin, bonusCtrl.calculateBonus);
 router.get('/bonus/calculate', authenticate, requireAdmin, bonusCtrl.calculateBonus);
 router.get('/bonus/export', authenticate, requireAdmin, bonusCtrl.exportBonusCsv);
+router.get('/bonus/export/excel', authenticate, requireAdmin, bonusCtrl.exportBonusExcel);
+router.get('/bonus/export/pdf', authenticate, requireAdmin, bonusCtrl.exportBonusPdf);
 
-// 11. Reports & Dashboard (CSV & Excel .xlsx)
+// 11. Reports & Dashboard (CSV, Excel .xlsx, & PDF .pdf)
 router.get('/reports/dashboard', authenticate, repCtrl.getDashboardStats);
 router.get('/reports/attendance', authenticate, repCtrl.getAttendanceReport);
 router.get('/reports/attendance/excel', authenticate, requireAdmin, repCtrl.exportAttendanceExcel);
+router.get('/reports/attendance/pdf', authenticate, requireAdmin, repCtrl.exportAttendancePdf);
 router.get('/reports/salary/excel', authenticate, requireAdmin, repCtrl.exportSalaryExcel);
+router.get('/reports/salary/pdf', authenticate, requireAdmin, repCtrl.exportSalaryPdf);
 
 // 12. Audit Logs
 router.get('/audit', authenticate, requireAdmin, audCtrl.getAuditLogs);

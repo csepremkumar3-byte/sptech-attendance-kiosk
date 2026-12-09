@@ -576,47 +576,41 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  // Authenticated Attendance CSV Export (Works for Daily Log Date or Monthly View)
-  const handleExportAttendanceCsv = async () => {
-    try {
-      const token = getStoredToken();
-      let query = 'format=csv';
-      let filename = `attendance_${attendanceDate}.csv`;
-
-      if (attendanceViewMode === 'heatmap') {
-        query += `&month=${heatmapMonth}`;
-        if (selectedWorkerId) query += `&employee_id=${selectedWorkerId}`;
-        filename = `attendance_${heatmapMonth}${selectedWorkerId ? `_emp${selectedWorkerId}` : ''}.csv`;
-      } else {
-        query += `&date=${attendanceDate}`;
+  // Reliable Binary File Download Helper (Works cleanly on Desktop & Mobile Chrome/Safari)
+  const downloadAuthenticatedFile = async (url: string, filename: string, mimeType: string) => {
+    const token = getStoredToken();
+    const res = await fetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let msg = `Download failed (${res.status})`;
+      try {
+        const errJson = await res.json();
+        if (errJson?.message) msg = errJson.message;
+      } catch {
+        // ignore non-json error body
       }
-
-      const res = await fetch(`/api/reports/attendance?${query}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(errText || `Export failed (${res.status})`);
-      }
-
-      const blob = await res.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(downloadUrl);
-    } catch (err: any) {
-      alert(err.message || 'Failed to export attendance CSV');
+      throw new Error(msg);
     }
+
+    const arrayBuffer = await res.arrayBuffer();
+    const blob = new Blob([arrayBuffer], { type: mimeType });
+    const downloadUrl = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = downloadUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1500);
   };
 
-  // Authenticated Attendance & Working Days Excel (.xlsx) Export
-  const handleExportAttendanceExcel = async (employeeIdOverride?: number | null) => {
+  // Authenticated Attendance Report Export (Excel .xlsx OR PDF .pdf)
+  const handleExportAttendanceReport = async (
+    format: 'excel' | 'pdf',
+    employeeIdOverride?: number | null
+  ) => {
     try {
-      const token = getStoredToken();
       const targetMonth = attendanceViewMode === 'heatmap' ? heatmapMonth : attendanceDate.slice(0, 7);
       const targetEmpId =
         employeeIdOverride !== undefined
@@ -627,57 +621,37 @@ export const AdminPage: React.FC = () => {
 
       let query = `month=${targetMonth}`;
       if (targetEmpId) query += `&employee_id=${targetEmpId}`;
-      const filename = `attendance_report_${targetMonth}${targetEmpId ? `_emp${targetEmpId}` : '_all'}.xlsx`;
+      const ext = format === 'excel' ? 'xlsx' : 'pdf';
+      const mime =
+        format === 'excel'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'application/pdf';
+      const filename = `SPTech_Attendance_${targetMonth}${targetEmpId ? `_emp${targetEmpId}` : '_all'}.${ext}`;
 
-      const res = await fetch(`/api/reports/attendance/excel?${query}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(errText || `Excel export failed (${res.status})`);
-      }
-
-      const blob = await res.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+      await downloadAuthenticatedFile(`/api/reports/attendance/${format}?${query}`, filename, mime);
     } catch (err: any) {
-      alert(err.message || 'Failed to export attendance Excel report');
+      alert(err.message || `Failed to export attendance ${format.toUpperCase()} report`);
     }
   };
 
-  // Authenticated Monthly Salary Excel (.xlsx) Export (All or Individual Employee)
-  const handleExportSalaryExcel = async (employeeId?: number | null) => {
+  // Authenticated Monthly Salary Report Export (Excel .xlsx OR PDF .pdf — All or Individual Employee)
+  const handleExportSalaryReport = async (
+    format: 'excel' | 'pdf',
+    employeeId?: number | null
+  ) => {
     try {
-      const token = getStoredToken();
       let query = `month=${payrollMonth}`;
       if (employeeId) query += `&employee_id=${employeeId}`;
-      const filename = `salary_report_${payrollMonth}${employeeId ? `_emp${employeeId}` : '_all'}.xlsx`;
+      const ext = format === 'excel' ? 'xlsx' : 'pdf';
+      const mime =
+        format === 'excel'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'application/pdf';
+      const filename = `SPTech_Salary_Report_${payrollMonth}${employeeId ? `_emp${employeeId}` : '_all'}.${ext}`;
 
-      const res = await fetch(`/api/reports/salary/excel?${query}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(errText || `Salary Excel export failed (${res.status})`);
-      }
-
-      const blob = await res.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+      await downloadAuthenticatedFile(`/api/reports/salary/${format}?${query}`, filename, mime);
     } catch (err: any) {
-      alert(err.message || 'Failed to export salary Excel report');
+      alert(err.message || `Failed to export salary ${format.toUpperCase()} report`);
     }
   };
 
@@ -790,25 +764,13 @@ export const AdminPage: React.FC = () => {
   // Secure Salary Slip PDF Download Handler
   const handleDownloadSalarySlip = async (payrollId: number, empCode: string) => {
     try {
-      const token = getStoredToken();
-      const res = await fetch(`/api/salary-slips/${payrollId}/download`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) {
-        throw new Error(`Failed with status ${res.status}`);
-      }
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `salary_slip_${empCode}_${payrollMonth}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
+      await downloadAuthenticatedFile(
+        `/api/salary-slips/${payrollId}/download`,
+        `salary_slip_${empCode}_${payrollMonth}.pdf`,
+        'application/pdf'
+      );
     } catch (err: any) {
-      // Fallback direct link
-      window.open(`/api/salary-slips/${payrollId}/download`, '_blank');
+      alert(err.message || 'Unable to download salary slip PDF. Please try again.');
     }
   };
 
@@ -876,27 +838,19 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  // Bonus CSV Export (Individual Employee or All Employees)
-  const handleExportBonusCsv = async () => {
+  // Bonus Export (Excel .xlsx OR PDF .pdf — Individual Employee or All Employees)
+  const handleExportBonusReport = async (format: 'excel' | 'pdf') => {
     try {
-      const token = getStoredToken();
       const empQuery = bonusEmployeeId ? `&employeeId=${bonusEmployeeId}` : '';
-      const url = `/api/bonus/export?startMonth=${bonusStartMonth}&endMonth=${bonusEndMonth}&percentage=${bonusPercentage}&incentive=${bonusIncentive}${empQuery}`;
-      const res = await fetch(url, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) throw new Error(`Export failed with status: ${res.status}`);
-      const blob = await res.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = downloadUrl;
-      a.download = `bonus_working_${bonusStartMonth}_to_${bonusEndMonth}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+      const url = `/api/bonus/export/${format}?startMonth=${bonusStartMonth}&endMonth=${bonusEndMonth}&percentage=${bonusPercentage}&incentive=${bonusIncentive}${empQuery}`;
+      const ext = format === 'excel' ? 'xlsx' : 'pdf';
+      const mime =
+        format === 'excel'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'application/pdf';
+      await downloadAuthenticatedFile(url, `SPTech_Bonus_${bonusStartMonth}_to_${bonusEndMonth}.${ext}`, mime);
     } catch (err: any) {
-      alert(err.message || 'Error exporting bonus CSV');
+      alert(err.message || `Error exporting bonus ${format.toUpperCase()}`);
     }
   };
 
@@ -1494,33 +1448,45 @@ export const AdminPage: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={handleExportAttendanceCsv}
-                  className="px-3.5 py-1.5 rounded-xl bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-xs font-semibold text-[#0F4C81] flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
+                  onClick={() => handleExportAttendanceReport('excel')}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
+                  title={attendanceViewMode === 'heatmap' ? 'Download Selected Employee Excel Report' : 'Download Attendance Excel Report'}
                 >
                   <Download className="w-4 h-4" />
-                  <span>Export CSV</span>
+                  <span>Export Excel</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => handleExportAttendanceExcel()}
-                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
-                  title={attendanceViewMode === 'heatmap' ? 'Download Selected Employee Monthly Excel Report' : 'Download All Employees Monthly Excel Report'}
+                  onClick={() => handleExportAttendanceReport('pdf')}
+                  className="px-3.5 py-1.5 rounded-xl bg-[#0F4C81] hover:bg-[#1A73C7] text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
+                  title={attendanceViewMode === 'heatmap' ? 'Download Selected Employee PDF Report' : 'Download Attendance PDF Report'}
                 >
                   <Download className="w-4 h-4" />
-                  <span>{attendanceViewMode === 'heatmap' ? 'Worker Excel' : 'Export Excel'}</span>
+                  <span>Export PDF</span>
                 </button>
 
                 {attendanceViewMode === 'heatmap' && (
-                  <button
-                    type="button"
-                    onClick={() => handleExportAttendanceExcel(null)}
-                    className="px-3.5 py-1.5 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-50 text-xs font-semibold text-emerald-800 flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
-                    title="Download All Employees Attendance & Working Days Excel Report"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>All Excel</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleExportAttendanceReport('excel', null)}
+                      className="px-3 py-1.5 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-50 text-xs font-semibold text-emerald-800 flex items-center space-x-1 transition shadow-2xs cursor-pointer"
+                      title="Download All Employees Attendance Excel Report"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>All Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExportAttendanceReport('pdf', null)}
+                      className="px-3 py-1.5 rounded-xl bg-white border border-sky-300 hover:bg-sky-50 text-xs font-semibold text-[#0F4C81] flex items-center space-x-1 transition shadow-2xs cursor-pointer"
+                      title="Download All Employees Attendance PDF Report"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>All PDF</span>
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -1997,11 +1963,19 @@ export const AdminPage: React.FC = () => {
                 />
                 <button
                   type="button"
-                  onClick={() => handleExportSalaryExcel(null)}
-                  className="px-3.5 py-2 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-50 text-xs font-semibold text-emerald-800 flex items-center space-x-1.5 transition cursor-pointer shadow-2xs"
+                  onClick={() => handleExportSalaryReport('excel', null)}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white flex items-center space-x-1.5 transition cursor-pointer shadow-2xs"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Export Salary Excel</span>
+                  <span>Export Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportSalaryReport('pdf', null)}
+                  className="px-3.5 py-2 rounded-xl bg-[#0F4C81] hover:bg-[#1A73C7] text-xs font-semibold text-white flex items-center space-x-1.5 transition cursor-pointer shadow-2xs"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export PDF</span>
                 </button>
                 <button
                   onClick={handleFinalizeAllPayroll}
@@ -2108,12 +2082,21 @@ export const AdminPage: React.FC = () => {
                         <td className="p-3.5 text-right space-x-1.5 whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() => handleExportSalaryExcel(p.employee?.id)}
+                            onClick={() => handleExportSalaryReport('excel', p.employee?.id)}
                             title="Download individual salary Excel report"
                             className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-semibold transition inline-flex items-center space-x-1 cursor-pointer"
                           >
                             <Download className="w-3 h-3" />
                             <span>Excel</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExportSalaryReport('pdf', p.employee?.id)}
+                            title="Download individual salary PDF report"
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0F4C81] text-[11px] font-semibold transition inline-flex items-center space-x-1 cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>PDF</span>
                           </button>
                           {p.existingPayrollId ? (
                             <>
@@ -2170,12 +2153,21 @@ export const AdminPage: React.FC = () => {
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={handleExportBonusCsv}
+                  onClick={() => handleExportBonusReport('excel')}
                   disabled={!bonusData || bonusData?.employees?.length === 0}
-                  className="px-3.5 py-2 rounded-xl bg-white border border-[#E4E7EB] hover:bg-[#F7F8FA] text-xs font-semibold text-[#0F4C81] flex items-center space-x-1.5 transition cursor-pointer shadow-2xs disabled:opacity-50"
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white flex items-center space-x-1.5 transition cursor-pointer shadow-2xs disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Export CSV</span>
+                  <span>Export Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportBonusReport('pdf')}
+                  disabled={!bonusData || bonusData?.employees?.length === 0}
+                  className="px-3.5 py-2 rounded-xl bg-[#0F4C81] hover:bg-[#1A73C7] text-xs font-semibold text-white flex items-center space-x-1.5 transition cursor-pointer shadow-2xs disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export PDF</span>
                 </button>
                 <button
                   type="button"

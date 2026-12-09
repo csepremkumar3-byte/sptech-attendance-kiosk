@@ -3,7 +3,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { Payroll, Employee, Shift, SalarySlip, Admin } from '../models/index.js';
 import { calculateEmployeeMonthlyPayroll, processPayrollRecord } from '../services/payrollService.js';
-import { generateSalarySlipPdf, getSalarySlipDir } from '../services/pdfService.js';
+import { generateSalarySlipBuffer } from '../services/pdfService.js';
 import { logAudit } from '../services/auditService.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -139,35 +139,16 @@ export async function getAllPayrolls(req, res) {
 export async function downloadSalarySlip(req, res) {
   try {
     const { payrollId } = req.params;
-    const payroll = await Payroll.findByPk(payrollId, {
-      include: [{ model: Employee, as: 'employee' }]
-    });
+    const { buffer, fileName } = await generateSalarySlipBuffer(payrollId);
 
-    if (!payroll) {
-      return res.status(404).json({ success: false, message: 'Payroll record not found' });
-    }
-
-    let slip = await SalarySlip.findOne({ where: { payroll_id: payrollId } });
-
-    if (!slip) {
-      slip = await generateSalarySlipPdf(payrollId);
-    }
-
-    const uploadDir = getSalarySlipDir();
-    const fileName = `salary_slip_${payroll.employee?.employee_code || 'EMP'}_${payroll.month}.pdf`;
-    let filePath = path.join(uploadDir, path.basename(slip.pdf_url));
-
-    if (!fs.existsSync(filePath)) {
-      slip = await generateSalarySlipPdf(payrollId);
-      filePath = path.join(uploadDir, path.basename(slip.pdf_url));
-    }
-
-    const pdfBuffer = fs.readFileSync(filePath);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-    return res.send(pdfBuffer);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(buffer);
   } catch (err) {
     console.error('Download salary slip error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    const status = err.message === 'Payroll record not found' ? 404 : 500;
+    return res.status(status).json({ success: false, message: err.message });
   }
 }
