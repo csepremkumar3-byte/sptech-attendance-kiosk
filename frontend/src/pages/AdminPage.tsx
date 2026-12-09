@@ -103,6 +103,7 @@ export const AdminPage: React.FC = () => {
   const [overrideManualHours, setOverrideManualHours] = useState<string>('');
 
   const [showAddShiftModal, setShowAddShiftModal] = useState(false);
+  const [editingShiftId, setEditingShiftId] = useState<number | null>(null);
   const [showAddKioskModal, setShowAddKioskModal] = useState(false);
   const [showAddAdvanceModal, setShowAddAdvanceModal] = useState(false);
   const [showAddLeaveModal, setShowAddLeaveModal] = useState(false);
@@ -120,7 +121,7 @@ export const AdminPage: React.FC = () => {
     leave_type_id: '',
     from_date: new Date().toISOString().split('T')[0],
     to_date: new Date().toISOString().split('T')[0],
-    number_of_days: 1,
+    number_of_days: '1',
     reason: '',
   });
 
@@ -145,6 +146,8 @@ export const AdminPage: React.FC = () => {
     name: '',
     surname: '',
     date_of_joining: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
+    employment_type: 'FULL_TIME' as 'FULL_TIME' | 'PART_TIME',
+    no_lunch_punch: false,
     dob: '',
     phone: '',
     email: '',
@@ -174,14 +177,15 @@ export const AdminPage: React.FC = () => {
   const [empForm, setEmpForm] = useState(initialEmpForm);
   const [isFaceCameraOpenForReg, setIsFaceCameraOpenForReg] = useState(false);
 
-  const [shiftForm, setShiftForm] = useState({
+  const defaultShiftForm = {
     shift_name: '',
     morning_in: '09:00:00',
     lunch_out: '13:00:00',
     lunch_in: '13:30:00',
     evening_out: '17:30:00',
-    ot_rate_multiplier: 1.0,
-  });
+    ot_rate_multiplier: '1.0',
+  };
+  const [shiftForm, setShiftForm] = useState(defaultShiftForm);
 
   const [kioskForm, setKioskForm] = useState({
     device_name: '',
@@ -305,6 +309,7 @@ export const AdminPage: React.FC = () => {
           outside_hours: att.outside_hours,
           outside_intervals: att.outside_intervals,
           monthly_permissions_used: att.monthly_permissions_used,
+          is_sunday_comp: Boolean(att.is_sunday_comp),
           daily_status: att.daily_status,
           is_overridden: att.is_overridden,
           is_manual_override: att.is_overridden,
@@ -346,6 +351,8 @@ export const AdminPage: React.FC = () => {
       name: emp.name || '',
       surname: emp.surname || '',
       date_of_joining: emp.date_of_joining || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
+      employment_type: emp.employment_type === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME',
+      no_lunch_punch: Boolean(emp.no_lunch_punch),
       dob: emp.dob || '',
       phone: emp.phone || '',
       email: emp.email || '',
@@ -606,6 +613,107 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  // Authenticated Attendance & Working Days Excel (.xlsx) Export
+  const handleExportAttendanceExcel = async (employeeIdOverride?: number | null) => {
+    try {
+      const token = getStoredToken();
+      const targetMonth = attendanceViewMode === 'heatmap' ? heatmapMonth : attendanceDate.slice(0, 7);
+      const targetEmpId =
+        employeeIdOverride !== undefined
+          ? employeeIdOverride
+          : attendanceViewMode === 'heatmap'
+          ? selectedWorkerId
+          : null;
+
+      let query = `month=${targetMonth}`;
+      if (targetEmpId) query += `&employee_id=${targetEmpId}`;
+      const filename = `attendance_report_${targetMonth}${targetEmpId ? `_emp${targetEmpId}` : '_all'}.xlsx`;
+
+      const res = await fetch(`/api/reports/attendance/excel?${query}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `Excel export failed (${res.status})`);
+      }
+
+      const blob = await res.blob();
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err: any) {
+      alert(err.message || 'Failed to export attendance Excel report');
+    }
+  };
+
+  // Authenticated Monthly Salary Excel (.xlsx) Export (All or Individual Employee)
+  const handleExportSalaryExcel = async (employeeId?: number | null) => {
+    try {
+      const token = getStoredToken();
+      let query = `month=${payrollMonth}`;
+      if (employeeId) query += `&employee_id=${employeeId}`;
+      const filename = `salary_report_${payrollMonth}${employeeId ? `_emp${employeeId}` : '_all'}.xlsx`;
+
+      const res = await fetch(`/api/reports/salary/excel?${query}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `Salary Excel export failed (${res.status})`);
+      }
+
+      const blob = await res.blob();
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err: any) {
+      alert(err.message || 'Failed to export salary Excel report');
+    }
+  };
+
+  // Open Edit Shift Modal
+  const openEditShiftModal = (shift: any) => {
+    setEditingShiftId(shift.id);
+    setShiftForm({
+      shift_name: shift.shift_name || '',
+      morning_in: shift.morning_in || '09:00:00',
+      lunch_out: shift.lunch_out || '13:00:00',
+      lunch_in: shift.lunch_in || '13:30:00',
+      evening_out: shift.evening_out || '17:30:00',
+      ot_rate_multiplier:
+        shift.ot_rate_multiplier !== undefined && shift.ot_rate_multiplier !== null
+          ? String(shift.ot_rate_multiplier)
+          : '1.0',
+    });
+    setShowAddShiftModal(true);
+  };
+
+  // Delete Shift
+  const handleDeleteShift = async (shift: any) => {
+    const ok = confirm(
+      `Delete shift "${shift.shift_name}"?\n\nAny employees assigned to this shift will be unassigned so you can assign them another shift.`
+    );
+    if (!ok) return;
+    try {
+      const res = await apiRequest(`/shifts/${shift.id}`, { method: 'DELETE' });
+      if (res.success) {
+        loadData();
+      }
+    } catch (err: any) {
+      alert(err.message || 'Failed to delete shift');
+    }
+  };
+
   // Approve / Reject Leave
   const handleLeaveAction = async (leaveId: number, status: 'APPROVED' | 'REJECTED') => {
     try {
@@ -624,13 +732,29 @@ export const AdminPage: React.FC = () => {
   // Create / Record Leave
   const handleCreateLeave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedDays = parseFloat(String(leaveForm.number_of_days));
+    if (Number.isNaN(parsedDays) || parsedDays < 0.5) {
+      alert('Number of days must be at least 0.5 (half day).');
+      return;
+    }
     try {
       const res = await apiRequest('/leaves/apply', {
         method: 'POST',
-        body: JSON.stringify(leaveForm),
+        body: JSON.stringify({
+          ...leaveForm,
+          number_of_days: parsedDays,
+        }),
       });
       if (res.success) {
         setShowAddLeaveModal(false);
+        setLeaveForm({
+          employee_id: '',
+          leave_type_id: '',
+          from_date: new Date().toISOString().split('T')[0],
+          to_date: new Date().toISOString().split('T')[0],
+          number_of_days: '1',
+          reason: '',
+        });
         loadData();
         alert('Leave recorded successfully');
       }
@@ -1111,7 +1235,21 @@ export const AdminPage: React.FC = () => {
                       <td className="p-3.5">
                         <div className="flex items-center space-x-2.5">
                           <EmployeeAvatar name={emp.name} size="sm" />
-                          <span className="font-semibold text-slate-800">{emp.name}</span>
+                          <div>
+                            <span className="font-semibold text-slate-800 block">{emp.name}</span>
+                            <div className="flex flex-wrap gap-1 mt-0.5">
+                              {emp.employment_type === 'PART_TIME' && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700 text-[9px] font-semibold">
+                                  Part-Time
+                                </span>
+                              )}
+                              {emp.no_lunch_punch && (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[#0F4C81] text-[9px] font-semibold">
+                                  Direct In/Out (8h)
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="p-3.5 text-slate-600">
@@ -1362,6 +1500,28 @@ export const AdminPage: React.FC = () => {
                   <Download className="w-4 h-4" />
                   <span>Export CSV</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleExportAttendanceExcel()}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
+                  title={attendanceViewMode === 'heatmap' ? 'Download Selected Employee Monthly Excel Report' : 'Download All Employees Monthly Excel Report'}
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{attendanceViewMode === 'heatmap' ? 'Worker Excel' : 'Export Excel'}</span>
+                </button>
+
+                {attendanceViewMode === 'heatmap' && (
+                  <button
+                    type="button"
+                    onClick={() => handleExportAttendanceExcel(null)}
+                    className="px-3.5 py-1.5 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-50 text-xs font-semibold text-emerald-800 flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
+                    title="Download All Employees Attendance & Working Days Excel Report"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>All Excel</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1509,6 +1669,11 @@ export const AdminPage: React.FC = () => {
                               -{att.shortfall_hours}h short
                             </span>
                           )}
+                          {att.is_sunday_comp && (
+                            <span className="px-1.5 py-0.5 rounded bg-fuchsia-50 border border-fuchsia-200 text-fuchsia-700 text-[9px] font-semibold">
+                              Sunday Comp
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="p-3.5 font-mono font-semibold text-amber-700">{att.ot_hours || 0} hrs</td>
@@ -1610,7 +1775,11 @@ export const AdminPage: React.FC = () => {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <h1 className="text-2xl font-bold text-[#1A1D23] tracking-tight">Shifts</h1>
               <button
-                onClick={() => setShowAddShiftModal(true)}
+                onClick={() => {
+                  setEditingShiftId(null);
+                  setShiftForm(defaultShiftForm);
+                  setShowAddShiftModal(true);
+                }}
                 className="px-4 py-2 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-xs font-semibold text-white flex items-center space-x-1.5 transition cursor-pointer shadow-xs"
               >
                 <Plus className="w-4 h-4" />
@@ -1621,9 +1790,9 @@ export const AdminPage: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {shifts.map((s) => (
                 <div key={s.id} className="p-5 rounded-2xl bg-white border border-[#E4E7EB] shadow-xs space-y-3">
-                  <div className="flex justify-between items-center">
+                  <div className="flex justify-between items-center gap-2">
                     <h3 className="font-bold text-[#1A1D23] text-sm">{s.shift_name}</h3>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#1A73C7]/10 text-[#0F4C81]">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#1A73C7]/10 text-[#0F4C81] shrink-0">
                       OT Multiplier: {s.ot_rate_multiplier}x
                     </span>
                   </div>
@@ -1645,6 +1814,24 @@ export const AdminPage: React.FC = () => {
                       <span className="text-slate-400 block text-[10px]">Evening Out:</span>
                       <span className="font-mono font-medium">{s.evening_out}</span>
                     </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-[#E4E7EB] flex justify-end space-x-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditShiftModal(s)}
+                      className="px-3 py-1.5 rounded-lg bg-sky-50 hover:bg-[#1A73C7] text-[#1A73C7] hover:text-white border border-sky-200 text-[11px] font-semibold transition cursor-pointer"
+                    >
+                      Edit Shift
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteShift(s)}
+                      className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-[11px] font-semibold inline-flex items-center space-x-1 transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Delete</span>
+                    </button>
                   </div>
                 </div>
               ))}
@@ -1797,7 +1984,7 @@ export const AdminPage: React.FC = () => {
               <h1 className="text-2xl font-bold text-[#1A1D23] tracking-tight">Payroll</h1>
 
               {/* Month selector & Batch action */}
-              <div className="flex items-center space-x-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <input
                   type="month"
                   value={payrollMonth}
@@ -1808,6 +1995,14 @@ export const AdminPage: React.FC = () => {
                   }}
                   className="bg-white border border-[#E4E7EB] rounded-xl px-3 py-1.5 text-xs text-[#1A1D23] font-semibold focus:outline-none focus:border-[#1A73C7] shadow-2xs"
                 />
+                <button
+                  type="button"
+                  onClick={() => handleExportSalaryExcel(null)}
+                  className="px-3.5 py-2 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-50 text-xs font-semibold text-emerald-800 flex items-center space-x-1.5 transition cursor-pointer shadow-2xs"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export Salary Excel</span>
+                </button>
                 <button
                   onClick={handleFinalizeAllPayroll}
                   disabled={payrollLoading}
@@ -1864,9 +2059,23 @@ export const AdminPage: React.FC = () => {
                           </div>
                         </td>
                         <td className="p-3.5">
-                          <span className="text-slate-700 font-medium block text-[11px]">{p.employee?.shift?.shift_name?.split(' ')[0] || 'Shift'}</span>
-                          <span className="font-mono text-slate-500 text-[10px] block">{p.summary?.regularHours || 0}h reg + {p.summary?.otHours || 0}h OT</span>
+                          <span className="text-slate-700 font-medium block text-[11px]">
+                            {p.isPartTime ? 'Part-Time (Hourly)' : (p.employee?.shift?.shift_name || 'Shift')}
+                          </span>
+                          <span className="font-mono text-slate-500 text-[10px] block">
+                            {p.summary?.regularHours || 0}h reg{!p.isPartTime ? ` + ${p.summary?.otHours || 0}h OT` : ''}
+                          </span>
                           <div className="flex flex-wrap gap-1 mt-1">
+                            {p.isPartTime && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700 text-[9px] font-semibold">
+                                Hourly Only (No OT / EPF)
+                              </span>
+                            )}
+                            {(p.summary?.sundayCompDays || 0) > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-fuchsia-50 border border-fuchsia-200 text-fuchsia-700 text-[9px] font-semibold">
+                                Sun Comp: {p.summary.sundayCompDays}d ({p.summary.sundayCompHours}h)
+                              </span>
+                            )}
                             {(p.summary?.permissionsUsedCount || 0) > 0 && (
                               <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-semibold">
                                 Perm: {p.summary.permissionsUsedCount}/{p.summary.permissionsLimit || 2}
@@ -1886,7 +2095,7 @@ export const AdminPage: React.FC = () => {
                         </td>
                         <td className="p-3.5 font-mono text-[#1A1D23]">₹{p.basePay?.toLocaleString() || 0}</td>
                         <td className="p-3.5 font-mono text-amber-700 font-medium">₹{p.otPay?.toLocaleString() || 0}</td>
-                        <td className="p-3.5 font-mono text-blue-700 font-semibold">-₹{(p.epfDeduction || Math.round((p.basePay || 0) * 0.12)).toLocaleString()}</td>
+                        <td className="p-3.5 font-mono text-blue-700 font-semibold">-₹{(p.epfDeduction ?? 0).toLocaleString()}</td>
                         <td className="p-3.5 font-mono text-rose-600 font-medium">-₹{(p.advanceSettlement || 0).toLocaleString()}</td>
                         <td className="p-3.5 font-mono font-bold text-[#0F4C81] text-sm">₹{p.estimatedTotal?.toLocaleString() || 0}</td>
                         <td className="p-3.5">
@@ -1897,6 +2106,15 @@ export const AdminPage: React.FC = () => {
                           </span>
                         </td>
                         <td className="p-3.5 text-right space-x-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleExportSalaryExcel(p.employee?.id)}
+                            title="Download individual salary Excel report"
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-semibold transition inline-flex items-center space-x-1 cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Excel</span>
+                          </button>
                           {p.existingPayrollId ? (
                             <>
                               <button
@@ -2315,7 +2533,9 @@ export const AdminPage: React.FC = () => {
           <div className="bg-white border border-[#E4E7EB] rounded-2xl max-w-4xl w-full p-5 sm:p-6 space-y-4 shadow-2xl animate-in zoom-in-95 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#E4E7EB]">
               <div>
-                <h3 className="font-bold text-base text-[#1A1D23]">Register & Onboard New Employee</h3>
+                <h3 className="font-bold text-base text-[#1A1D23]">
+                  {editingEmpId ? 'Edit Employee Profile & Assignment' : 'Register & Onboard New Employee'}
+                </h3>
                 <p className="text-xs text-slate-500">
                   {editingEmpId
                     ? 'Update personal details, job & payroll assignment, or face profile'
@@ -2365,6 +2585,22 @@ export const AdminPage: React.FC = () => {
                     />
                   </div>
                   <div>
+                    <label className="block text-slate-600 mb-1 font-semibold">Employment Type</label>
+                    <select
+                      value={empForm.employment_type}
+                      onChange={(e) =>
+                        setEmpForm({
+                          ...empForm,
+                          employment_type: e.target.value === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME',
+                        })
+                      }
+                      className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-semibold outline-none focus:border-[#1A73C7]"
+                    >
+                      <option value="FULL_TIME">Full-Time</option>
+                      <option value="PART_TIME">Part-Time (Hourly Only)</option>
+                    </select>
+                  </div>
+                  <div>
                     <label className="block text-slate-600 mb-1 font-semibold">Surname</label>
                     <input
                       type="text"
@@ -2374,6 +2610,9 @@ export const AdminPage: React.FC = () => {
                       className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
                     />
                   </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-slate-600 mb-1 font-semibold">Date of Birth</label>
                     <input
@@ -2383,9 +2622,6 @@ export const AdminPage: React.FC = () => {
                       className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
                     />
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-slate-600 mb-1 font-semibold">Phone Number</label>
                     <input
@@ -2655,6 +2891,24 @@ export const AdminPage: React.FC = () => {
                     </select>
                   </div>
                 </div>
+
+                {/* Admin-Only Exception: Direct In/Out Only (No Lunch Punch — Tally 8 Hours) */}
+                <label className="flex items-start space-x-2.5 p-3 rounded-xl bg-sky-50/60 border border-sky-200/80 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(empForm.no_lunch_punch)}
+                    onChange={(e) => setEmpForm({ ...empForm, no_lunch_punch: e.target.checked })}
+                    className="mt-0.5 w-4 h-4 accent-[#1A73C7] rounded cursor-pointer"
+                  />
+                  <div>
+                    <span className="font-bold text-slate-800 block">
+                      Direct In / Out Only (No Lunch Punch — Tally 8 Hours)
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Enable for exception employees who only punch In and Out without Lunch Out / Lunch In.
+                    </span>
+                  </div>
+                </label>
               </div>
 
               {/* SECTION 6: Face Biometric Enrollment at Registration Time */}
@@ -2980,6 +3234,8 @@ export const AdminPage: React.FC = () => {
                     <option value="PRESENT">PRESENT</option>
                     <option value="LATE">LATE</option>
                     <option value="HALF_DAY">HALF_DAY</option>
+                    <option value="HALF_DAY_LEAVE">HALF_DAY_LEAVE (0.5 Day)</option>
+                    <option value="HOLIDAY">HOLIDAY (Religious / Public)</option>
                     <option value="ABSENT">ABSENT</option>
                     <option value="LEAVE">LEAVE</option>
                   </select>
@@ -3188,72 +3444,88 @@ export const AdminPage: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL: ADD SHIFT */}
+      {/* MODAL: ADD / EDIT SHIFT */}
       {showAddShiftModal && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-[#E4E7EB] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl animate-in zoom-in-95">
-            <h3 className="font-bold text-base text-[#1A1D23]">Create New Shift Schedule</h3>
+            <h3 className="font-bold text-base text-[#1A1D23]">
+              {editingShiftId ? 'Edit Shift Schedule' : 'Create New Shift Schedule'}
+            </h3>
             
-            {/* Quick Shift Presets */}
+            {/* Quick General Shift Presets */}
             <div className="space-y-1.5">
-              <span className="text-[10px] text-slate-500 font-semibold block">Quick Standard Shift Presets:</span>
+              <span className="text-[10px] text-slate-500 font-semibold block">Standard General Shift Presets:</span>
               <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setShiftForm({
-                    shift_name: 'Shift 1 (7:00 AM - 3:00 PM)',
+                    shift_name: '1st Shift (7:00 AM - 3:30 PM)',
                     morning_in: '07:00:00',
-                    lunch_out: '11:00:00',
-                    lunch_in: '11:30:00',
-                    evening_out: '15:00:00',
-                    ot_rate_multiplier: 1.5,
+                    lunch_out: '11:30:00',
+                    lunch_in: '12:00:00',
+                    evening_out: '15:30:00',
+                    ot_rate_multiplier: '1.0',
                   })}
                   className="py-1 px-2 rounded-lg bg-[#F7F8FA] hover:bg-sky-50 hover:text-[#1A73C7] border border-[#E4E7EB] text-[10px] font-semibold text-slate-600 transition cursor-pointer"
                 >
-                  Shift 1 (7am-3pm)
+                  1st (7am–3:30pm)
                 </button>
                 <button
                   type="button"
                   onClick={() => setShiftForm({
-                    shift_name: 'Shift 2 (3:00 PM - 11:00 PM)',
-                    morning_in: '15:00:00',
-                    lunch_out: '19:00:00',
-                    lunch_in: '19:30:00',
-                    evening_out: '23:00:00',
-                    ot_rate_multiplier: 1.5,
+                    shift_name: '2nd Shift (8:30 AM - 5:00 PM)',
+                    morning_in: '08:30:00',
+                    lunch_out: '12:30:00',
+                    lunch_in: '13:00:00',
+                    evening_out: '17:00:00',
+                    ot_rate_multiplier: '1.0',
                   })}
                   className="py-1 px-2 rounded-lg bg-[#F7F8FA] hover:bg-sky-50 hover:text-[#1A73C7] border border-[#E4E7EB] text-[10px] font-semibold text-slate-600 transition cursor-pointer"
                 >
-                  Shift 2 (3pm-11pm)
+                  2nd (8:30am–5pm)
                 </button>
                 <button
                   type="button"
                   onClick={() => setShiftForm({
-                    shift_name: 'Shift 3 (11:00 PM - 7:00 AM)',
-                    morning_in: '23:00:00',
-                    lunch_out: '03:00:00',
-                    lunch_in: '03:30:00',
-                    evening_out: '07:00:00',
-                    ot_rate_multiplier: 1.5,
+                    shift_name: '3rd Shift (9:00 AM - 5:30 PM)',
+                    morning_in: '09:00:00',
+                    lunch_out: '13:00:00',
+                    lunch_in: '13:30:00',
+                    evening_out: '17:30:00',
+                    ot_rate_multiplier: '1.0',
                   })}
                   className="py-1 px-2 rounded-lg bg-[#F7F8FA] hover:bg-sky-50 hover:text-[#1A73C7] border border-[#E4E7EB] text-[10px] font-semibold text-slate-600 transition cursor-pointer"
                 >
-                  Shift 3 (11pm-7am)
+                  3rd (9am–5:30pm)
                 </button>
               </div>
             </div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                const parsedOt =
+                  shiftForm.ot_rate_multiplier === ''
+                    ? 0
+                    : parseFloat(String(shiftForm.ot_rate_multiplier));
+                if (Number.isNaN(parsedOt) || parsedOt < 0) {
+                  alert('OT multiplier must be 0 or greater.');
+                  return;
+                }
                 try {
-                  const res = await apiRequest('/shifts', {
-                    method: 'POST',
-                    body: JSON.stringify(shiftForm),
+                  const endpoint = editingShiftId ? `/shifts/${editingShiftId}` : '/shifts';
+                  const method = editingShiftId ? 'PUT' : 'POST';
+                  const res = await apiRequest(endpoint, {
+                    method,
+                    body: JSON.stringify({
+                      ...shiftForm,
+                      ot_rate_multiplier: parsedOt,
+                    }),
                   });
                   if (res.success) {
                     setShowAddShiftModal(false);
+                    setEditingShiftId(null);
+                    setShiftForm(defaultShiftForm);
                     loadData();
-                    alert('Shift created successfully');
                   }
                 } catch (err: any) {
                   alert(err.message);
@@ -3266,7 +3538,7 @@ export const AdminPage: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. General Day Shift"
+                  placeholder="e.g. 1st Shift (7:00 AM - 3:30 PM)"
                   value={shiftForm.shift_name}
                   onChange={(e) => setShiftForm({ ...shiftForm, shift_name: e.target.value })}
                   className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
@@ -3279,7 +3551,7 @@ export const AdminPage: React.FC = () => {
                   <input
                     type="text"
                     required
-                    placeholder="09:00:00"
+                    placeholder="07:00:00"
                     value={shiftForm.morning_in}
                     onChange={(e) => setShiftForm({ ...shiftForm, morning_in: e.target.value })}
                     className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
@@ -3290,7 +3562,7 @@ export const AdminPage: React.FC = () => {
                   <input
                     type="text"
                     required
-                    placeholder="13:00:00"
+                    placeholder="11:30:00"
                     value={shiftForm.lunch_out}
                     onChange={(e) => setShiftForm({ ...shiftForm, lunch_out: e.target.value })}
                     className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
@@ -3304,7 +3576,7 @@ export const AdminPage: React.FC = () => {
                   <input
                     type="text"
                     required
-                    placeholder="14:00:00"
+                    placeholder="12:00:00"
                     value={shiftForm.lunch_in}
                     onChange={(e) => setShiftForm({ ...shiftForm, lunch_in: e.target.value })}
                     className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
@@ -3315,7 +3587,7 @@ export const AdminPage: React.FC = () => {
                   <input
                     type="text"
                     required
-                    placeholder="18:00:00"
+                    placeholder="15:30:00"
                     value={shiftForm.evening_out}
                     onChange={(e) => setShiftForm({ ...shiftForm, evening_out: e.target.value })}
                     className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
@@ -3324,14 +3596,15 @@ export const AdminPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-slate-600 mb-1 font-semibold">Overtime Multiplier</label>
+                <label className="block text-slate-600 mb-1 font-semibold">Overtime Multiplier (Enter 0 for No OT)</label>
                 <input
                   type="number"
+                  min="0"
                   step="0.1"
                   required
-                  placeholder="e.g. 1.5"
+                  placeholder="0 or 1.0"
                   value={shiftForm.ot_rate_multiplier}
-                  onChange={(e) => setShiftForm({ ...shiftForm, ot_rate_multiplier: parseFloat(e.target.value) })}
+                  onChange={(e) => setShiftForm({ ...shiftForm, ot_rate_multiplier: e.target.value })}
                   className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
                 />
               </div>
@@ -3339,16 +3612,19 @@ export const AdminPage: React.FC = () => {
               <div className="pt-2 flex space-x-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddShiftModal(false)}
-                  className="w-1/2 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-slate-200 text-slate-700 font-semibold"
+                  onClick={() => {
+                    setShowAddShiftModal(false);
+                    setEditingShiftId(null);
+                  }}
+                  className="w-1/2 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-1/2 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold shadow-xs"
+                  className="w-1/2 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold shadow-xs cursor-pointer"
                 >
-                  Save Shift
+                  {editingShiftId ? 'Update Shift' : 'Save Shift'}
                 </button>
               </div>
             </form>
@@ -3566,14 +3842,46 @@ export const AdminPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-slate-600 mb-1 font-semibold">Number of Days</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-slate-600 font-semibold">Number of Days</label>
+                  <div className="flex items-center space-x-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLeaveForm({
+                          ...leaveForm,
+                          number_of_days: '0.5',
+                          to_date: leaveForm.from_date,
+                        })
+                      }
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer transition ${
+                        String(leaveForm.number_of_days) === '0.5'
+                          ? 'bg-[#1A73C7] text-white border-[#1A73C7]'
+                          : 'bg-sky-50 text-[#1A73C7] border-sky-200 hover:bg-sky-100'
+                      }`}
+                    >
+                      0.5 Day (Half Day)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLeaveForm({ ...leaveForm, number_of_days: '1' })}
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer transition ${
+                        String(leaveForm.number_of_days) === '1'
+                          ? 'bg-[#1A73C7] text-white border-[#1A73C7]'
+                          : 'bg-slate-50 text-slate-600 border-[#E4E7EB] hover:bg-slate-100'
+                      }`}
+                    >
+                      1 Day
+                    </button>
+                  </div>
+                </div>
                 <input
                   type="number"
                   step="0.5"
                   min="0.5"
                   required
                   value={leaveForm.number_of_days}
-                  onChange={(e) => setLeaveForm({ ...leaveForm, number_of_days: parseFloat(e.target.value) || 1 })}
+                  onChange={(e) => setLeaveForm({ ...leaveForm, number_of_days: e.target.value })}
                   className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
                 />
               </div>

@@ -67,6 +67,11 @@ const Attendance = sequelize.define('Attendance', {
     allowNull: false,
     defaultValue: 0.0,
   },
+  is_sunday_comp: {
+    type: DataTypes.BOOLEAN, // True when a FULL_TIME employee works on Sunday to compensate a religious holiday
+    allowNull: false,
+    defaultValue: false,
+  },
   hours_worked: {
     type: DataTypes.FLOAT,
     allowNull: false,

@@ -22,7 +22,8 @@ export interface DailyAttendanceRecord {
   outside_hours?: number | null;
   outside_intervals?: Array<{ outTime: string; inTime: string; durationHours: number }>;
   monthly_permissions_used?: number;
-  daily_status?: 'PRESENT' | 'LATE' | 'HALF_DAY' | 'OVERTIME' | 'ABSENT' | 'ON_LEAVE' | 'LEAVE' | 'REST_DAY' | string;
+  is_sunday_comp?: boolean;
+  daily_status?: 'PRESENT' | 'LATE' | 'HALF_DAY' | 'HALF_DAY_LEAVE' | 'OVERTIME' | 'ABSENT' | 'ON_LEAVE' | 'LEAVE' | 'HOLIDAY' | 'REST_DAY' | string;
   is_overridden?: boolean;
   is_manual_override?: boolean;
   override_reason?: string;
@@ -54,8 +55,9 @@ const LEGENDS = [
   { key: 'slip', label: 'Office Slip', swatch: 'bg-indigo-100 border-indigo-300' },
   { key: 'late', label: 'Late', swatch: 'bg-amber-100 border-amber-300' },
   { key: 'shortfall', label: 'Shortfall (<8h)', swatch: 'bg-orange-100 border-orange-300' },
-  { key: 'halfday', label: 'Half Day', swatch: 'bg-cyan-100 border-cyan-300' },
+  { key: 'halfday', label: 'Half Day / 0.5 Leave', swatch: 'bg-cyan-100 border-cyan-300' },
   { key: 'leave', label: 'Leave', swatch: 'bg-violet-100 border-violet-300' },
+  { key: 'holiday', label: 'Holiday / Sun Comp', swatch: 'bg-fuchsia-100 border-fuchsia-300' },
   { key: 'absent', label: 'Absent', swatch: 'bg-rose-100 border-rose-300' },
   { key: 'weeklyoff', label: 'Weekly Off (Sun)', swatch: 'bg-slate-100 border-slate-200' },
   { key: 'upcoming', label: 'Upcoming', swatch: 'bg-slate-50 border-slate-200/70' },
@@ -120,8 +122,10 @@ export const AttendanceHeatmap: React.FC<AttendanceHeatmapProps> = ({
       else if (status === 'LATE') {
         presentDays++;
         lateDays++;
-      } else if (status === 'HALF_DAY') halfDays++;
-      else if (status === 'ON_LEAVE' || status === 'LEAVE') leaveDays++;
+      } else if (status === 'HALF_DAY' || status === 'HALF_DAY_LEAVE') {
+        halfDays++;
+        if (status === 'HALF_DAY_LEAVE') leaveDays += 0.5;
+      } else if (status === 'ON_LEAVE' || status === 'LEAVE') leaveDays++;
       else if (status === 'ABSENT') absentDays++;
     } else if (cellDate < todayMidnight && !isSunday) {
       absentDays++;
@@ -165,8 +169,17 @@ export const AttendanceHeatmap: React.FC<AttendanceHeatmapProps> = ({
     if (status === 'ABSENT') {
       return { tile: 'bg-rose-50 border-rose-200 text-rose-800', statusText: 'Absent' };
     }
+    if (status === 'HOLIDAY') {
+      return { tile: 'bg-fuchsia-50 border-fuchsia-200 text-fuchsia-800', statusText: 'Holiday' };
+    }
+    if (record.is_sunday_comp) {
+      return { tile: 'bg-fuchsia-50 border-fuchsia-200 text-fuchsia-900', statusText: 'Sunday Comp' };
+    }
     if (status === 'LEAVE' || status === 'ON_LEAVE') {
       return { tile: 'bg-violet-50 border-violet-200 text-violet-800', statusText: 'Leave' };
+    }
+    if (status === 'HALF_DAY_LEAVE') {
+      return { tile: 'bg-cyan-50 border-cyan-200 text-cyan-800', statusText: 'Half-Day Leave' };
     }
     if (status === 'HALF_DAY') {
       return { tile: 'bg-cyan-50 border-cyan-200 text-cyan-800', statusText: 'Half Day' };

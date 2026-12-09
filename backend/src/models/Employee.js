@@ -50,6 +50,16 @@ const Employee = sequelize.define('Employee', {
     allowNull: false,
     defaultValue: 'ACTIVE',
   },
+  employment_type: {
+    type: DataTypes.STRING, // 'FULL_TIME' or 'PART_TIME' (Part-Time: pure hourly pay, Sunday ok, NO OT, NO Bonus)
+    allowNull: false,
+    defaultValue: 'FULL_TIME',
+  },
+  no_lunch_punch: {
+    type: DataTypes.BOOLEAN, // Admin-only exception: In & Out only to tally 8h (no lunch out/in required)
+    allowNull: false,
+    defaultValue: false,
+  },
   department: {
     type: DataTypes.STRING,
     allowNull: true,

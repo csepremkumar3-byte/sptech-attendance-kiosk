@@ -30,6 +30,8 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
     }
   });
 
+  const isPartTime = String(employee.employment_type || 'FULL_TIME').toUpperCase() === 'PART_TIME';
+
   let totalWorkedHours = 0;
   let totalOtHours = 0;
   let totalOfficeSlipHours = 0;
@@ -37,6 +39,9 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
   let permissionsUsedCount = 0;
   let totalShortfallHours = 0;
   let pendingSlipDays = 0;
+  let sundayCompDays = 0;
+  let sundayCompHours = 0;
+  let holidayDays = 0;
   const officeSlips = [];
   let presentDays = 0;
   let lateDays = 0;
@@ -45,17 +50,25 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
 
   for (const att of attendances) {
     const worked = Number(att.hours_worked) || 0;
-    const ot = Number(att.ot_hours) || 0;
+    const ot = isPartTime ? 0 : (Number(att.ot_hours) || 0);
     const slipH = Number(att.office_slip_hours) || 0;
-    const permH = Number(att.permission_hours) || 0;
-    const shortfallH = Number(att.shortfall_hours) || 0;
+    const permH = isPartTime ? 0 : (Number(att.permission_hours) || 0);
+    const shortfallH = isPartTime ? 0 : (Number(att.shortfall_hours) || 0);
     const outsideH = Number(att.outside_hours) || 0;
+
+    const isSundayDate = att.date ? new Date(att.date + 'T12:00:00+05:30').getDay() === 0 : false;
+    const isSundayComp = !isPartTime && (Boolean(att.is_sunday_comp) || (isSundayDate && worked > 0));
 
     totalWorkedHours += worked;
     totalOtHours += ot;
     totalOfficeSlipHours += slipH;
     totalPermissionHours += permH;
     totalShortfallHours += shortfallH;
+
+    if (isSundayComp) {
+      sundayCompDays++;
+      sundayCompHours += worked;
+    }
 
     if (permH > 0) permissionsUsedCount++;
     if (slipH > 0 || att.office_slip_no) {
@@ -73,25 +86,40 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
     if (att.daily_status === 'PRESENT') presentDays++;
     else if (att.daily_status === 'LATE') { presentDays++; lateDays++; }
     else if (att.daily_status === 'HALF_DAY') halfDays++;
-    else if (att.daily_status === 'LEAVE' || att.daily_status === 'ON_LEAVE') {
-      leaveDays++;
-      // Approved paid leave grants standard 8-hour shift credit
-      totalWorkedHours += 8;
+    else if (att.daily_status === 'HOLIDAY') {
+      holidayDays++;
+    } else if (att.daily_status === 'HALF_DAY_LEAVE') {
+      leaveDays += 0.5;
+      // Approved 0.5-day leave grants 4-hour paid credit (in addition to any half-day hours worked)
+      if (!isPartTime) totalWorkedHours += 4;
+    } else if (att.daily_status === 'LEAVE' || att.daily_status === 'ON_LEAVE') {
+      leaveDays += 1;
+      // Approved full-day paid leave grants 8-hour shift credit for Full-Time staff
+      if (!isPartTime) totalWorkedHours += 8;
     }
   }
 
-  const regularHours = Math.max(0, totalWorkedHours - totalOtHours);
-  const hourlyRate = employee.salary_per_hour || 150.0;
-  const otMultiplier = employee.shift ? (employee.shift.ot_rate_multiplier ?? 1.0) : 1.0;
+  const regularHours = isPartTime
+    ? Math.max(0, totalWorkedHours)
+    : Math.max(0, totalWorkedHours - totalOtHours);
+  const hourlyRate = employee.salary_per_hour !== null && employee.salary_per_hour !== undefined
+    ? Number(employee.salary_per_hour)
+    : 0;
+  // Properly preserve 0x OT multiplier (never fall back when 0) and enforce 0 OT for Part-Time
+  const otMultiplier = isPartTime
+    ? 0
+    : (employee.shift && employee.shift.ot_rate_multiplier !== null && employee.shift.ot_rate_multiplier !== undefined
+        ? Number(employee.shift.ot_rate_multiplier)
+        : 1.0);
 
-  // Base Pay = Regular Hours * Salary Per Hour (shortfall hours below 8h tally are automatically excluded/deducted)
+  // Base Pay = Regular Hours * Salary Per Hour
   const basePay = Math.round(regularHours * hourlyRate * 100) / 100;
 
-  // OT Pay = OT Hours * Salary Per Hour * 1.0x
-  const otPay = Math.round(totalOtHours * hourlyRate * otMultiplier * 100) / 100;
+  // OT Pay = OT Hours * Salary Per Hour * OT Multiplier (0 for Part-Time or 0x Shift)
+  const otPay = isPartTime ? 0 : Math.round(totalOtHours * hourlyRate * otMultiplier * 100) / 100;
 
   // Informational shortfall deduction value (already reflected in basePay, not double-deducted)
-  const shortfallDeductionAmount = Math.round(totalShortfallHours * hourlyRate * 100) / 100;
+  const shortfallDeductionAmount = isPartTime ? 0 : Math.round(totalShortfallHours * hourlyRate * 100) / 100;
 
   // Fetch pending advances eligible for settlement
   const pendingAdvances = await Advance.findAll({
@@ -106,26 +134,30 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
 
   const totalAdvanceToSettle = pendingAdvances.reduce((sum, adv) => sum + adv.amount, 0);
 
-  // Standard Statutory Employee Provident Fund (EPF): 12% on Base Pay
-  const epfDeduction = Math.round(basePay * 0.12 * 100) / 100;
+  // Standard Statutory Employee Provident Fund (EPF): 12% on Base Pay (Full-Time)
+  const epfDeduction = isPartTime ? 0 : Math.round(basePay * 0.12 * 100) / 100;
   const estimatedTotal = Math.max(0, Math.round((basePay + otPay - epfDeduction - totalAdvanceToSettle) * 100) / 100);
 
   return {
     employee,
     month: monthStr,
     summary: {
+      employmentType: isPartTime ? 'PART_TIME' : 'FULL_TIME',
       presentDays,
       lateDays,
       halfDays,
-      leaveDays,
+      leaveDays: Math.round(leaveDays * 10) / 10,
+      sundayCompDays,
+      sundayCompHours: Math.round(sundayCompHours * 100) / 100,
+      holidayDays,
       totalWorkedHours: Math.round(totalWorkedHours * 100) / 100,
       regularHours: Math.round(regularHours * 100) / 100,
-      otHours: Math.round(totalOtHours * 100) / 100,
+      otHours: isPartTime ? 0 : Math.round(totalOtHours * 100) / 100,
       totalOfficeSlipHours: Math.round(totalOfficeSlipHours * 100) / 100,
       officeSlipsCount: officeSlips.length,
       officeSlips,
       permissionsUsedCount,
-      permissionsLimit: 2,
+      permissionsLimit: isPartTime ? 0 : 2,
       totalPermissionHours: Math.round(totalPermissionHours * 100) / 100,
       totalShortfallHours: Math.round(totalShortfallHours * 100) / 100,
       shortfallDeductionAmount,

@@ -93,6 +93,7 @@ export async function adminManualPunch(req, res) {
       punch_type: punch_type || undefined,
       timestamp: punchTime,
       synced_offline: false,
+      bypassStartDateCheck: true,
     });
 
     await logAudit({
@@ -353,9 +354,10 @@ export async function overrideAttendance(req, res) {
       attendance.punch_logs = JSON.stringify(rebuilt);
     }
 
-    // Recalculate worked hours, outside hours, shortfall, and OT under 8-hour tally rule
-    const calc = calculateAttendanceHours(attendance, attendance.shift);
+    // Recalculate worked hours, outside hours, shortfall, Sunday comp, and OT
+    const calc = calculateAttendanceHours(attendance, attendance.shift, attendance.employee);
     attendance.outside_hours = calc.outside_hours;
+    attendance.is_sunday_comp = Boolean(calc.is_sunday_comp);
 
     // Support explicit manual hours override in case of system error
     if (manual_hours_worked !== undefined && manual_hours_worked !== '' && manual_hours_worked !== null) {

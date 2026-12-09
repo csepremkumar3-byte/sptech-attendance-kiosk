@@ -248,3 +248,73 @@ export async function identifyAndPunch(req, res) {
     });
   }
 }
+
+/**
+ * HR / Admin Face Recognition Test (Dry Run):
+ * Verifies whether a registered employee's face is recognized accurately
+ * BEFORE live attendance starts — WITHOUT creating any attendance record.
+ */
+export async function testFaceRecognition(req, res) {
+  try {
+    const { image } = req.body;
+    if (!image) {
+      return res.status(400).json({ success: false, message: 'Please position your face in front of the camera.' });
+    }
+
+    if (!isRekognitionConfigured()) {
+      return res.status(500).json({ success: false, message: 'Face verification service is temporarily unavailable.' });
+    }
+
+    let rekMatch;
+    try {
+      rekMatch = await searchEmployeeFace(image, 92);
+    } catch (rekErr) {
+      return res.status(400).json({
+        success: false,
+        matched: false,
+        message: 'Unable to detect face clearly. Please adjust position and lighting.'
+      });
+    }
+
+    if (!rekMatch || !rekMatch.matched || !rekMatch.employeeId) {
+      return res.json({
+        success: true,
+        matched: false,
+        message: rekMatch?.ambiguous
+          ? rekMatch.message
+          : rekMatch?.noFaceDetected
+          ? 'No face detected. Please align face inside the oval.'
+          : 'Face not recognized. Please register or re-capture face profile.'
+      });
+    }
+
+    const emp = await Employee.findOne({
+      where: { id: rekMatch.employeeId, status: 'ACTIVE' },
+      attributes: ['id', 'name', 'employment_type', 'date_of_joining']
+    });
+
+    if (!emp) {
+      return res.json({
+        success: true,
+        matched: false,
+        message: 'Face matched an inactive employee record.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      matched: true,
+      testMode: true,
+      similarity: Math.round(rekMatch.similarity * 100) / 100,
+      employee: {
+        id: emp.id,
+        name: emp.name,
+        employment_type: emp.employment_type || 'FULL_TIME',
+        date_of_joining: emp.date_of_joining,
+      },
+      message: `Test Passed: Recognized ${emp.name} (${Math.round(rekMatch.similarity)}% match). Ready for live attendance.`,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+}

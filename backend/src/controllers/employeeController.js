@@ -115,6 +115,8 @@ export async function createEmployee(req, res) {
       salary_per_hour,
       date_of_joining,
       status = 'ACTIVE',
+      employment_type = 'FULL_TIME',
+      no_lunch_punch = false,
       department,
       designation,
       email,
@@ -168,6 +170,11 @@ export async function createEmployee(req, res) {
     const resolvedDesignation = (!isHrUser && designation && String(designation).trim()) ? String(designation).trim() : 'Pending Assignment';
     const resolvedEpf = (!isHrUser && epf_number && String(epf_number).trim()) ? String(epf_number).trim() : null;
 
+    const resolvedEmploymentType = String(employment_type || 'FULL_TIME').toUpperCase() === 'PART_TIME'
+      ? 'PART_TIME'
+      : 'FULL_TIME';
+    const resolvedNoLunch = !isHrUser ? Boolean(no_lunch_punch) : false;
+
     const employee = await Employee.create({
       name: String(name).trim(),
       employee_code: resolvedCode,
@@ -177,6 +184,8 @@ export async function createEmployee(req, res) {
       salary_per_hour: resolvedSalary,
       date_of_joining: String(date_of_joining).trim(),
       status: isHrUser ? 'ACTIVE' : (status || 'ACTIVE'),
+      employment_type: resolvedEmploymentType,
+      no_lunch_punch: resolvedNoLunch,
       department: resolvedDepartment,
       designation: resolvedDesignation,
       email: email || null,
@@ -360,6 +369,12 @@ export async function updateEmployee(req, res) {
     if (name !== undefined && String(name).trim()) employee.name = String(name).trim();
     if (shift_id !== undefined) employee.shift_id = shift_id ? parseInt(shift_id, 10) : null;
     if (status) employee.status = status;
+    if (req.body.employment_type !== undefined) {
+      employee.employment_type = String(req.body.employment_type).toUpperCase() === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME';
+    }
+    if (req.body.no_lunch_punch !== undefined) {
+      employee.no_lunch_punch = Boolean(req.body.no_lunch_punch);
+    }
     if (department !== undefined) employee.department = department;
     if (designation !== undefined) employee.designation = designation;
 
@@ -680,6 +695,137 @@ export async function hardDeleteEmployee(req, res) {
     return res.json({
       success: true,
       message: `${snapshot.name} (${snapshot.employee_code}) permanently deleted.`,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+/**
+ * HR Secondary User: List Active Employees (HR-allowed fields ONLY — strictly NO Job/Payroll/Salary fields)
+ */
+export async function getHrEmployees(req, res) {
+  try {
+    const employees = await Employee.findAll({
+      where: { status: 'ACTIVE' },
+      attributes: [
+        'id',
+        'name',
+        'surname',
+        'date_of_joining',
+        'dob',
+        'phone',
+        'email',
+        'govt_id_no',
+        'blood_group',
+        'address',
+        'bank_name',
+        'bank_acc_no',
+        'bank_acc_holder',
+        'bank_ifsc',
+        'emergency_name',
+        'emergency_relationship',
+        'emergency_phone',
+        'emergency_address',
+        'education_details',
+        'previous_experience',
+        'employment_type',
+        'rekognition_face_id',
+      ],
+      order: [['id', 'DESC']],
+    });
+
+    const sanitized = employees.map((emp) => {
+      const d = emp.toJSON();
+      const hasFace = Boolean(d.rekognition_face_id);
+      delete d.rekognition_face_id;
+      return { ...d, has_face_enrolled: hasFace };
+    });
+
+    return res.json({ success: true, employees: sanitized });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+/**
+ * HR Secondary User: Edit Existing Employee (Strictly HR-allowed personal/bank/emergency/education/face fields ONLY)
+ */
+export async function updateHrEmployee(req, res) {
+  try {
+    const employee = await Employee.findOne({ where: { id: req.params.id, status: 'ACTIVE' } });
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Active employee not found' });
+    }
+
+    const oldSnapshot = { name: employee.name, date_of_joining: employee.date_of_joining, employment_type: employee.employment_type };
+
+    // Explicitly allow ONLY HR onboarding fields (Job & Payroll fields are strictly ignored!)
+    const allowedFields = [
+      'surname', 'dob', 'phone', 'email', 'govt_id_no', 'blood_group', 'address',
+      'bank_name', 'bank_acc_no', 'bank_acc_holder', 'bank_ifsc',
+      'emergency_name', 'emergency_relationship', 'emergency_phone', 'emergency_address',
+      'education_details', 'previous_experience',
+    ];
+
+    if (req.body.name !== undefined && String(req.body.name).trim()) {
+      employee.name = String(req.body.name).trim();
+    }
+    if (req.body.date_of_joining !== undefined && String(req.body.date_of_joining).trim()) {
+      employee.date_of_joining = String(req.body.date_of_joining).trim();
+    }
+    if (req.body.employment_type !== undefined) {
+      employee.employment_type = String(req.body.employment_type).toUpperCase() === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME';
+    }
+    for (const f of allowedFields) {
+      if (req.body[f] !== undefined) {
+        employee[f] = req.body[f] === '' ? null : req.body[f];
+      }
+    }
+
+    // Optional Face Re-Capture with cross-employee duplicate check
+    if (req.body.image) {
+      try {
+        const { indexEmployeeFace } = await import('../services/awsRekognitionService.js');
+        const rek = await indexEmployeeFace(employee.id, req.body.image, employee.rekognition_face_id);
+        if (rek && rek.faceId) {
+          employee.rekognition_face_id = rek.faceId;
+          employee.face_id_ref = rek.faceId;
+        }
+      } catch (e) {
+        return res.status(400).json({ success: false, message: e.message });
+      }
+      try {
+        const { saveProfilePhoto } = await import('../services/photoStorageService.js');
+        const photoUrl = await saveProfilePhoto(employee.id, req.body.image);
+        if (photoUrl) employee.profile_photo = photoUrl;
+      } catch (e) {
+        console.warn('HR photo update warning:', e.message);
+      }
+    }
+
+    await employee.save();
+
+    await logAudit({
+      admin_id: req.user?.id,
+      action: 'HR_UPDATE_EMPLOYEE',
+      module: 'EMPLOYEE',
+      record_id: employee.id,
+      old_value: oldSnapshot,
+      new_value: { name: employee.name, date_of_joining: employee.date_of_joining, employment_type: employee.employment_type },
+      req,
+    });
+
+    return res.json({
+      success: true,
+      message: `${employee.name} updated successfully.`,
+      employee: {
+        id: employee.id,
+        name: employee.name,
+        date_of_joining: employee.date_of_joining,
+        employment_type: employee.employment_type,
+        has_face_enrolled: Boolean(employee.rekognition_face_id),
+      },
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

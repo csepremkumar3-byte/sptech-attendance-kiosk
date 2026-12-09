@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import confetti from 'canvas-confetti';
-import { CheckCircle2, Clock, AlertCircle, Camera, LogOut, Lock, User } from 'lucide-react';
+import { CheckCircle2, Clock, AlertCircle, LogOut, Lock, User, CalendarClock } from 'lucide-react';
 import { CameraView } from '../camera/CameraView';
 import { EmployeeAvatar } from '../components/EmployeeAvatar';
+import { HrWorkspace } from '../components/HrWorkspace';
 import { FaceDetectionResult } from '../face-ai/faceEngine';
 import { apiRequest } from '../services/api';
 import { syncOfflinePunchesWithServer, getPendingOfflinePunches } from '../pwa/offlineDb';
@@ -10,53 +11,27 @@ import { syncOfflinePunchesWithServer, getPendingOfflinePunches } from '../pwa/o
 const CONFIRMATION_DISPLAY_SECONDS = 5;
 const NEXT_PERSON_SETTLE_MS = 1400;
 
-const getTodayIst = () =>
-  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-
-const createInitialHrForm = () => ({
-  name: '',
-  surname: '',
-  date_of_joining: getTodayIst(),
-  dob: '',
-  phone: '',
-  email: '',
-  govt_id_no: '',
-  blood_group: '',
-  address: '',
-  bank_name: '',
-  bank_acc_no: '',
-  bank_acc_holder: '',
-  bank_ifsc: '',
-  emergency_name: '',
-  emergency_relationship: '',
-  emergency_phone: '',
-  emergency_address: '',
-  education_details: '',
-  previous_experience: '',
-  face_image: '',
-});
-
 export const KioskPage: React.FC = () => {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [kiosks, setKiosks] = useState<any[]>([]);
   const [selectedKioskId, setSelectedKioskId] = useState<number | null>(null);
 
-  // Kiosk Operating Mode: Face Scan OR HR Registration (No worker manual attendance on Kiosk)
+  // Attendance Go-Live Schedule status
+  const [attendanceSchedule, setAttendanceSchedule] = useState<{
+    attendance_start_date: string;
+    is_live: boolean;
+  } | null>(null);
+
+  // Kiosk Operating Mode: Face Scan OR HR Portal (No worker manual attendance on Kiosk)
   const [activeMode, setActiveMode] = useState<'face' | 'hr'>('face');
 
-  // HR Login & Registration State (Strictly isolated in memory, zero Job/Payroll access)
+  // HR Login State (Strictly isolated in memory, zero Job/Payroll access)
   const [hrToken, setHrToken] = useState<string | null>(null);
   const [hrUser, setHrUser] = useState<{ name: string; username: string } | null>(null);
   const [hrUsername, setHrUsername] = useState('');
   const [hrPassword, setHrPassword] = useState('');
   const [hrLoginLoading, setHrLoginLoading] = useState(false);
   const [hrLoginError, setHrLoginError] = useState<string | null>(null);
-
-  const [hrForm, setHrForm] = useState(createInitialHrForm);
-  const [hrCameraOpen, setHrCameraOpen] = useState(false);
-  const [hrSubmitLoading, setHrSubmitLoading] = useState(false);
-  const [hrSubmitError, setHrSubmitError] = useState<string | null>(null);
-  const [hrSubmitSuccess, setHrSubmitSuccess] = useState<string | null>(null);
 
   // Face scanning & post-punch spacing state
   const [isAnalyzingFace, setIsAnalyzingFace] = useState(false);
@@ -137,21 +112,32 @@ export const KioskPage: React.FC = () => {
     }
   };
 
-  // Load Kiosks
+  // Load Kiosks & Attendance Go-Live Date
   useEffect(() => {
-    async function loadKiosks() {
+    async function loadInitialConfig() {
       try {
-        const res = await apiRequest('/kiosks');
-        if (res.success && res.kiosks.length > 0) {
-          setKiosks(res.kiosks);
-          const activeKiosk = res.kiosks.find((k: any) => k.is_active) || res.kiosks[0];
+        const [kioskRes, scheduleRes] = await Promise.allSettled([
+          apiRequest('/kiosks'),
+          fetch('/api/settings/attendance-start-date').then((r) => r.json()),
+        ]);
+
+        if (kioskRes.status === 'fulfilled' && kioskRes.value.success && kioskRes.value.kiosks.length > 0) {
+          setKiosks(kioskRes.value.kiosks);
+          const activeKiosk = kioskRes.value.kiosks.find((k: any) => k.is_active) || kioskRes.value.kiosks[0];
           setSelectedKioskId(activeKiosk.id);
+        }
+
+        if (scheduleRes.status === 'fulfilled' && scheduleRes.value?.success) {
+          setAttendanceSchedule({
+            attendance_start_date: scheduleRes.value.attendance_start_date,
+            is_live: Boolean(scheduleRes.value.is_live),
+          });
         }
       } catch (err) {
         console.warn(err);
       }
     }
-    loadKiosks();
+    loadInitialConfig();
   }, []);
 
   // Listen for PWA Install Prompt
@@ -176,125 +162,134 @@ export const KioskPage: React.FC = () => {
     }
   };
 
-  const resetForNextPerson = useCallback((immediate = false) => {
-    clearTimers();
-    setPunchResult(null);
-    setMatchedWorkerName(null);
-    setFaceError(null);
-    setScanStatus('idle');
+  const resetForNextPerson = useCallback(
+    (immediate = false) => {
+      clearTimers();
+      setPunchResult(null);
+      setMatchedWorkerName(null);
+      setFaceError(null);
+      setScanStatus('idle');
 
-    if (immediate) {
-      setIsSettlingForNext(false);
-      lastScanTimeRef.current = Date.now() - 1000;
-      return;
-    }
-
-    setIsSettlingForNext(true);
-    settleTimeoutRef.current = setTimeout(() => {
-      setIsSettlingForNext(false);
-    }, NEXT_PERSON_SETTLE_MS);
-  }, [clearTimers]);
-
-  const startConfirmationTimer = useCallback((seconds = CONFIRMATION_DISPLAY_SECONDS) => {
-    clearTimers();
-    let remaining = seconds;
-    setResetCountdown(remaining);
-
-    countdownIntervalRef.current = setInterval(() => {
-      remaining -= 1;
-      setResetCountdown(Math.max(0, remaining));
-      if (remaining <= 0 && countdownIntervalRef.current) {
-        clearInterval(countdownIntervalRef.current);
-        countdownIntervalRef.current = null;
+      if (immediate) {
+        setIsSettlingForNext(false);
+        lastScanTimeRef.current = Date.now() - 1000;
+        return;
       }
-    }, 1000);
 
-    resetTimeoutRef.current = setTimeout(() => {
-      resetForNextPerson(false);
-    }, seconds * 1000);
-  }, [clearTimers, resetForNextPerson]);
+      setIsSettlingForNext(true);
+      settleTimeoutRef.current = setTimeout(() => {
+        setIsSettlingForNext(false);
+      }, NEXT_PERSON_SETTLE_MS);
+    },
+    [clearTimers]
+  );
+
+  const startConfirmationTimer = useCallback(
+    (seconds = CONFIRMATION_DISPLAY_SECONDS) => {
+      clearTimers();
+      let remaining = seconds;
+      setResetCountdown(remaining);
+
+      countdownIntervalRef.current = setInterval(() => {
+        remaining -= 1;
+        setResetCountdown(Math.max(0, remaining));
+        if (remaining <= 0 && countdownIntervalRef.current) {
+          clearInterval(countdownIntervalRef.current);
+          countdownIntervalRef.current = null;
+        }
+      }, 1000);
+
+      resetTimeoutRef.current = setTimeout(() => {
+        resetForNextPerson(false);
+      }, seconds * 1000);
+    },
+    [clearTimers, resetForNextPerson]
+  );
 
   // Face Attendance Scan
-  const handleFaceCaptured = useCallback(async (faceResult: FaceDetectionResult) => {
-    const now = Date.now();
-    if (now - lastScanTimeRef.current < 2000 || isAnalyzingFace || punchResult || isSettlingForNext) return;
-    lastScanTimeRef.current = now;
+  const handleFaceCaptured = useCallback(
+    async (faceResult: FaceDetectionResult) => {
+      const now = Date.now();
+      if (now - lastScanTimeRef.current < 2000 || isAnalyzingFace || punchResult || isSettlingForNext) return;
+      lastScanTimeRef.current = now;
 
-    if (!faceResult.image) return;
+      if (!faceResult.image) return;
 
-    setIsAnalyzingFace(true);
-    setFaceError(null);
-    setScanStatus('scanning');
+      setIsAnalyzingFace(true);
+      setFaceError(null);
+      setScanStatus('scanning');
 
-    try {
-      if (isOnline) {
-        const res = await apiRequest('/face/identify-punch', {
-          method: 'POST',
-          body: JSON.stringify({
-            image: faceResult.image,
-            livenessScore: faceResult.livenessScore,
-            kiosk_id: selectedKioskId,
-          }),
-        });
-
-        if (res.success && res.matched) {
-          const empName = res.employee?.name || res.employee?.employee_code || 'Employee';
-          setMatchedWorkerName(empName);
-
-          if (res.alreadyPunched) {
-            setScanStatus('cooldown');
-          } else {
-            setScanStatus('success');
-            confetti({
-              particleCount: 40,
-              spread: 50,
-              origin: { y: 0.6 },
-              colors: ['#2FA84F', '#1A73C7', '#0F4C81']
-            });
-          }
-
-          setPunchResult({
-            employee: res.employee,
-            punchName: res.punchName || 'Attendance Recorded',
-            direction: res.direction || null,
-            punchCount: res.punchCount || null,
-            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            daily_status: res.attendance?.daily_status || 'PRESENT',
-            hours_worked: res.attendance?.hours_worked ?? res.summary?.hours_worked,
-            ot_hours: res.attendance?.ot_hours ?? res.summary?.ot_hours,
-            required_hours: res.summary?.required_hours ?? 8,
-            alreadyPunched: Boolean(res.alreadyPunched),
-            message: res.message,
-            lastPunchTime: res.lastPunchTime,
-            remainingSeconds: res.remainingSeconds,
+      try {
+        if (isOnline) {
+          const res = await apiRequest('/face/identify-punch', {
+            method: 'POST',
+            body: JSON.stringify({
+              image: faceResult.image,
+              livenessScore: faceResult.livenessScore,
+              kiosk_id: selectedKioskId,
+            }),
           });
 
-          startConfirmationTimer(CONFIRMATION_DISPLAY_SECONDS);
-        } else {
-          setScanStatus('failure');
-          setFaceError(res.message || 'Face not recognized. Please try again.');
-          resetTimeoutRef.current = setTimeout(() => {
-            setScanStatus('idle');
-            setFaceError(null);
-          }, 3000);
-        }
-      } else {
-        setFaceError('No internet connection. Please check network connectivity.');
-        setScanStatus('idle');
-      }
-    } catch (err: any) {
-      setScanStatus('failure');
-      setFaceError(err.message || 'Unable to verify face. Please try again.');
-      resetTimeoutRef.current = setTimeout(() => {
-        setScanStatus('idle');
-        setFaceError(null);
-      }, 3000);
-    } finally {
-      setIsAnalyzingFace(false);
-    }
-  }, [isAnalyzingFace, punchResult, isSettlingForNext, isOnline, selectedKioskId, startConfirmationTimer]);
+          if (res.success && res.matched) {
+            const empName = res.employee?.name || res.employee?.employee_code || 'Employee';
+            setMatchedWorkerName(empName);
 
-  // HR Officer Sign In (Single HR Account for Employee Registration Only)
+            if (res.alreadyPunched) {
+              setScanStatus('cooldown');
+            } else {
+              setScanStatus('success');
+              confetti({
+                particleCount: 40,
+                spread: 50,
+                origin: { y: 0.6 },
+                colors: ['#2FA84F', '#1A73C7', '#0F4C81'],
+              });
+            }
+
+            setPunchResult({
+              employee: res.employee,
+              punchName: res.punchName || 'Attendance Recorded',
+              direction: res.direction || null,
+              punchCount: res.punchCount || null,
+              time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              daily_status: res.attendance?.daily_status || 'PRESENT',
+              hours_worked: res.attendance?.hours_worked ?? res.summary?.hours_worked,
+              ot_hours: res.attendance?.ot_hours ?? res.summary?.ot_hours,
+              required_hours: res.summary?.required_hours ?? 8,
+              alreadyPunched: Boolean(res.alreadyPunched),
+              message: res.message,
+              lastPunchTime: res.lastPunchTime,
+              remainingSeconds: res.remainingSeconds,
+            });
+
+            startConfirmationTimer(CONFIRMATION_DISPLAY_SECONDS);
+          } else {
+            setScanStatus('failure');
+            setFaceError(res.message || 'Face not recognized. Please try again.');
+            resetTimeoutRef.current = setTimeout(() => {
+              setScanStatus('idle');
+              setFaceError(null);
+            }, 3000);
+          }
+        } else {
+          setFaceError('No internet connection. Please check network connectivity.');
+          setScanStatus('idle');
+        }
+      } catch (err: any) {
+        setScanStatus('failure');
+        setFaceError(err.message || 'Unable to verify face. Please try again.');
+        resetTimeoutRef.current = setTimeout(() => {
+          setScanStatus('idle');
+          setFaceError(null);
+        }, 3000);
+      } finally {
+        setIsAnalyzingFace(false);
+      }
+    },
+    [isAnalyzingFace, punchResult, isSettlingForNext, isOnline, selectedKioskId, startConfirmationTimer]
+  );
+
+  // HR Officer Sign In
   const handleHrLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!hrUsername.trim() || !hrPassword.trim()) {
@@ -313,8 +308,6 @@ export const KioskPage: React.FC = () => {
         setHrUser(res.user);
         setHrUsername('');
         setHrPassword('');
-        setHrSubmitSuccess(null);
-        setHrSubmitError(null);
       } else {
         setHrLoginError('Invalid HR credentials.');
       }
@@ -328,73 +321,10 @@ export const KioskPage: React.FC = () => {
   const handleHrSignOut = () => {
     setHrToken(null);
     setHrUser(null);
-    setHrCameraOpen(false);
-    setHrForm(createInitialHrForm());
-    setHrSubmitError(null);
-    setHrSubmitSuccess(null);
     setActiveMode('face');
   };
 
-  // HR Employee Onboarding Submit (Only Name & Date of Joining validated; ZERO Job/Payroll fields)
-  const handleHrRegisterEmployee = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!hrForm.name.trim()) {
-      setHrSubmitError('Employee Name is required.');
-      return;
-    }
-    if (!hrForm.date_of_joining.trim()) {
-      setHrSubmitError('Date of Joining is required.');
-      return;
-    }
-
-    setHrSubmitLoading(true);
-    setHrSubmitError(null);
-    setHrSubmitSuccess(null);
-
-    try {
-      const res = await fetch('/api/hr/employees', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${hrToken}`,
-        },
-        body: JSON.stringify({
-          name: hrForm.name.trim(),
-          surname: hrForm.surname.trim() || undefined,
-          date_of_joining: hrForm.date_of_joining,
-          dob: hrForm.dob || undefined,
-          phone: hrForm.phone.trim() || undefined,
-          email: hrForm.email.trim() || undefined,
-          govt_id_no: hrForm.govt_id_no.trim() || undefined,
-          blood_group: hrForm.blood_group || undefined,
-          address: hrForm.address.trim() || undefined,
-          bank_name: hrForm.bank_name.trim() || undefined,
-          bank_acc_no: hrForm.bank_acc_no.trim() || undefined,
-          bank_acc_holder: hrForm.bank_acc_holder.trim() || undefined,
-          bank_ifsc: hrForm.bank_ifsc.trim() || undefined,
-          emergency_name: hrForm.emergency_name.trim() || undefined,
-          emergency_relationship: hrForm.emergency_relationship.trim() || undefined,
-          emergency_phone: hrForm.emergency_phone.trim() || undefined,
-          emergency_address: hrForm.emergency_address.trim() || undefined,
-          education_details: hrForm.education_details.trim() || undefined,
-          previous_experience: hrForm.previous_experience.trim() || undefined,
-          image: hrForm.face_image || undefined,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.message || 'Registration failed');
-      }
-
-      setHrSubmitSuccess(`${data.employee?.name || hrForm.name} registered successfully.`);
-      setHrForm(createInitialHrForm());
-      setHrCameraOpen(false);
-    } catch (err: any) {
-      setHrSubmitError(err.message || 'Unable to save registration.');
-    } finally {
-      setHrSubmitLoading(false);
-    }
-  };
+  const isBeforeGoLive = attendanceSchedule && !attendanceSchedule.is_live;
 
   return (
     <div className="min-h-screen bg-[#F7F8FA] text-[#1A1D23] flex flex-col justify-between selection:bg-[#1A73C7] selection:text-white">
@@ -402,11 +332,7 @@ export const KioskPage: React.FC = () => {
       <header className="bg-white border-b border-[#E4E7EB] px-4 sm:px-6 py-3 shadow-2xs sticky top-0 z-30">
         <div className="w-full max-w-5xl mx-auto flex items-center justify-between">
           <div className="flex items-center space-x-2.5">
-            <img
-              src="/icon-192.png"
-              alt="SPTech"
-              className="w-9 h-9 rounded-xl shadow-xs object-cover"
-            />
+            <img src="/icon-192.png" alt="SPTech" className="w-9 h-9 rounded-xl shadow-xs object-cover" />
             <span className="font-bold text-sm text-[#1A1D23] tracking-tight">SPTech Kiosk</span>
           </div>
 
@@ -446,7 +372,7 @@ export const KioskPage: React.FC = () => {
       </header>
 
       {/* Main Viewport */}
-      <main className="flex-1 w-full max-w-3xl mx-auto p-4 sm:p-6 flex flex-col justify-center">
+      <main className="flex-1 w-full max-w-4xl mx-auto p-4 sm:p-6 flex flex-col justify-center">
         {/* Post-Punch Confirmation Card */}
         {punchResult ? (
           <div
@@ -554,14 +480,13 @@ export const KioskPage: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Clean Mode Tabs: Face Scan | HR Register */}
+            {/* Clean Mode Tabs: Face Scan | HR Portal */}
             <div className="max-w-md mx-auto w-full flex bg-[#F1F3F5] p-1 rounded-2xl border border-[#E4E7EB]">
               <button
                 type="button"
                 onClick={() => {
                   setActiveMode('face');
                   setHrLoginError(null);
-                  setHrCameraOpen(false);
                 }}
                 className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                   activeMode === 'face'
@@ -590,6 +515,18 @@ export const KioskPage: React.FC = () => {
             {/* Mode 1: Clean Face Scanner */}
             {activeMode === 'face' && (
               <div className="max-w-md mx-auto w-full bg-white border border-[#E4E7EB] rounded-3xl p-4 sm:p-5 shadow-sm space-y-3">
+                {isBeforeGoLive && (
+                  <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center space-x-2.5">
+                    <CalendarClock className="w-4 h-4 text-amber-600 shrink-0" />
+                    <div>
+                      <span className="font-bold block">Live Attendance Starts on {attendanceSchedule.attendance_start_date}</span>
+                      <span className="text-[11px] text-amber-800">
+                        Use HR Register → Test Face Scan to verify registered faces beforehand.
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 {kiosks.length > 1 && (
                   <div className="flex justify-end">
                     <select
@@ -599,7 +536,9 @@ export const KioskPage: React.FC = () => {
                       className="text-[11px] bg-[#F7F8FA] border border-[#E4E7EB] rounded-lg px-2.5 py-1 text-slate-700 font-semibold focus:outline-none cursor-pointer"
                     >
                       {kiosks.map((k) => (
-                        <option key={k.id} value={k.id}>{k.device_name}</option>
+                        <option key={k.id} value={k.id}>
+                          {k.device_name}
+                        </option>
                       ))}
                     </select>
                   </div>
@@ -607,8 +546,8 @@ export const KioskPage: React.FC = () => {
 
                 <CameraView
                   onFaceCaptured={handleFaceCaptured}
-                  isScanning={!isAnalyzingFace && !isSettlingForNext && scanStatus === 'idle'}
-                  autoCaptureOnReady={true}
+                  isScanning={!isAnalyzingFace && !isSettlingForNext && scanStatus === 'idle' && !isBeforeGoLive}
+                  autoCaptureOnReady={!isBeforeGoLive}
                   scanStatus={scanStatus}
                   matchedEmployeeName={matchedWorkerName}
                   errorMessage={faceError}
@@ -626,14 +565,14 @@ export const KioskPage: React.FC = () => {
               </div>
             )}
 
-            {/* Mode 2: HR Officer Login & Employee Registration (Strictly NO Job & Payroll Fields) */}
-            {activeMode === 'hr' && (
-              !hrToken ? (
+            {/* Mode 2: HR Officer Login & 4-Button HR Workspace */}
+            {activeMode === 'hr' &&
+              (!hrToken ? (
                 <div className="max-w-md mx-auto w-full bg-white border border-[#E4E7EB] rounded-3xl p-6 shadow-sm space-y-4">
                   <div className="border-b border-[#E4E7EB] pb-3 text-left">
                     <h2 className="text-sm font-bold text-[#1A1D23]">HR Registration Access</h2>
                     <p className="text-xs text-slate-500">
-                      Sign in with HR credentials to register new employees.
+                      Sign in with HR credentials to add/edit employees, set start date, or test face recognition.
                     </p>
                   </div>
 
@@ -700,13 +639,11 @@ export const KioskPage: React.FC = () => {
                   </form>
                 </div>
               ) : (
-                <div className="w-full bg-white border border-[#E4E7EB] rounded-3xl p-5 sm:p-6 shadow-sm space-y-5">
-                  <div className="flex items-center justify-between border-b border-[#E4E7EB] pb-3">
+                <div className="space-y-4">
+                  <div className="bg-white border border-[#E4E7EB] rounded-2xl px-4 py-3 flex items-center justify-between">
                     <div>
-                      <h2 className="text-sm font-bold text-[#1A1D23]">Employee Registration</h2>
-                      <p className="text-[11px] text-slate-500">
-                        Signed in as {hrUser?.name || 'HR Officer'}
-                      </p>
+                      <h2 className="text-sm font-bold text-[#1A1D23]">HR Portal</h2>
+                      <p className="text-[11px] text-slate-500">Signed in as {hrUser?.name || 'HR Officer'}</p>
                     </div>
                     <button
                       type="button"
@@ -718,338 +655,12 @@ export const KioskPage: React.FC = () => {
                     </button>
                   </div>
 
-                  {hrSubmitSuccess && (
-                    <div
-                      role="status"
-                      className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center space-x-2"
-                    >
-                      <CheckCircle2 className="w-4 h-4 text-[#2FA84F] shrink-0" />
-                      <span>{hrSubmitSuccess}</span>
-                    </div>
-                  )}
-
-                  {hrSubmitError && (
-                    <div
-                      role="alert"
-                      className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2"
-                    >
-                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                      <span>{hrSubmitError}</span>
-                    </div>
-                  )}
-
-                  <form onSubmit={handleHrRegisterEmployee} className="space-y-5 text-xs">
-                    {/* 1. Personal Details (ONLY Name and Date of Joining validated) */}
-                    <div className="space-y-3">
-                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
-                        1. Personal Details
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Full Name *</label>
-                          <input
-                            type="text"
-                            required
-                            placeholder="Enter employee name"
-                            value={hrForm.name}
-                            onChange={(e) => setHrForm({ ...hrForm, name: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Date of Joining *</label>
-                          <input
-                            type="date"
-                            required
-                            value={hrForm.date_of_joining}
-                            onChange={(e) => setHrForm({ ...hrForm, date_of_joining: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Surname</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.surname}
-                            onChange={(e) => setHrForm({ ...hrForm, surname: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Date of Birth</label>
-                          <input
-                            type="date"
-                            value={hrForm.dob}
-                            onChange={(e) => setHrForm({ ...hrForm, dob: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Phone</label>
-                          <input
-                            type="tel"
-                            placeholder="Optional"
-                            value={hrForm.phone}
-                            onChange={(e) => setHrForm({ ...hrForm, phone: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Email</label>
-                          <input
-                            type="email"
-                            placeholder="Optional"
-                            value={hrForm.email}
-                            onChange={(e) => setHrForm({ ...hrForm, email: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Blood Group</label>
-                          <select
-                            value={hrForm.blood_group}
-                            onChange={(e) => setHrForm({ ...hrForm, blood_group: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          >
-                            <option value="">Select</option>
-                            {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map((bg) => (
-                              <option key={bg} value={bg}>{bg}</option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Govt ID No (Aadhaar / PAN)</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.govt_id_no}
-                            onChange={(e) => setHrForm({ ...hrForm, govt_id_no: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Residential Address</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.address}
-                            onChange={(e) => setHrForm({ ...hrForm, address: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 2. Bank Account Details */}
-                    <div className="space-y-3 pt-3 border-t border-[#E4E7EB]">
-                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
-                        2. Bank Account Details
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Bank Name</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.bank_name}
-                            onChange={(e) => setHrForm({ ...hrForm, bank_name: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Account No</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.bank_acc_no}
-                            onChange={(e) => setHrForm({ ...hrForm, bank_acc_no: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 font-mono text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Account Holder</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.bank_acc_holder}
-                            onChange={(e) => setHrForm({ ...hrForm, bank_acc_holder: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">IFSC Code</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.bank_ifsc}
-                            onChange={(e) => setHrForm({ ...hrForm, bank_ifsc: e.target.value.toUpperCase() })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 font-mono uppercase text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 3. Emergency Contact */}
-                    <div className="space-y-3 pt-3 border-t border-[#E4E7EB]">
-                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
-                        3. Emergency Contact
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Contact Name</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.emergency_name}
-                            onChange={(e) => setHrForm({ ...hrForm, emergency_name: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Relationship</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.emergency_relationship}
-                            onChange={(e) => setHrForm({ ...hrForm, emergency_relationship: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Contact Phone</label>
-                          <input
-                            type="tel"
-                            placeholder="Optional"
-                            value={hrForm.emergency_phone}
-                            onChange={(e) => setHrForm({ ...hrForm, emergency_phone: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Contact Address</label>
-                          <input
-                            type="text"
-                            placeholder="Optional"
-                            value={hrForm.emergency_address}
-                            onChange={(e) => setHrForm({ ...hrForm, emergency_address: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 4. Education & Background */}
-                    <div className="space-y-3 pt-3 border-t border-[#E4E7EB]">
-                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
-                        4. Education & Background
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Education Details</label>
-                          <textarea
-                            rows={2}
-                            placeholder="Optional"
-                            value={hrForm.education_details}
-                            onChange={(e) => setHrForm({ ...hrForm, education_details: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1 font-semibold">Previous Experience</label>
-                          <textarea
-                            rows={2}
-                            placeholder="Optional"
-                            value={hrForm.previous_experience}
-                            onChange={(e) => setHrForm({ ...hrForm, previous_experience: e.target.value })}
-                            className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7] focus:bg-white"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 5. Face Registration (Required for Kiosk Attendance) */}
-                    <div className="space-y-3 pt-3 border-t border-[#E4E7EB]">
-                      <span className="text-[11px] font-bold text-[#1A73C7] uppercase tracking-wider block">
-                        5. Face Registration (For Kiosk Attendance)
-                      </span>
-
-                      {!hrCameraOpen && !hrForm.face_image ? (
-                        <div className="p-4 rounded-2xl border border-dashed border-[#1A73C7]/40 bg-sky-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <span className="text-slate-600">Capture employee face photo for kiosk attendance.</span>
-                          <button
-                            type="button"
-                            onClick={() => setHrCameraOpen(true)}
-                            className="px-4 py-2 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold inline-flex items-center space-x-1.5 cursor-pointer shadow-xs"
-                          >
-                            <Camera className="w-4 h-4" />
-                            <span>Capture Face</span>
-                          </button>
-                        </div>
-                      ) : hrCameraOpen ? (
-                        <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E4E7EB] space-y-3">
-                          <div className="flex justify-between items-center">
-                            <span className="font-semibold text-slate-700">Position face inside oval</span>
-                            <button
-                              type="button"
-                              onClick={() => setHrCameraOpen(false)}
-                              className="text-slate-500 hover:text-slate-800 cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                          <CameraView
-                            onFaceCaptured={(res: FaceDetectionResult) => {
-                              setHrForm((prev) => ({ ...prev, face_image: res.image || '' }));
-                              setHrCameraOpen(false);
-                            }}
-                            isScanning={true}
-                            autoCaptureOnReady={false}
-                          />
-                        </div>
-                      ) : (
-                        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
-                          <div className="flex items-center space-x-3">
-                            <img
-                              src={hrForm.face_image}
-                              alt="Captured face"
-                              className="w-12 h-12 rounded-xl object-cover border border-emerald-300"
-                            />
-                            <span className="font-semibold text-emerald-800">Face photo captured</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setHrForm((prev) => ({ ...prev, face_image: '' }));
-                              setHrCameraOpen(true);
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-semibold hover:bg-emerald-100 cursor-pointer"
-                          >
-                            Retake
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="pt-2 flex justify-end">
-                      <button
-                        type="submit"
-                        disabled={hrSubmitLoading}
-                        className="px-6 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-50 text-white font-semibold shadow-xs cursor-pointer active:scale-95"
-                      >
-                        {hrSubmitLoading ? 'Registering...' : 'Register Employee'}
-                      </button>
-                    </div>
-                  </form>
+                  <HrWorkspace
+                    token={hrToken}
+                    onStartDateUpdated={(info) => setAttendanceSchedule(info)}
+                  />
                 </div>
-              )
-            )}
+              ))}
           </div>
         )}
       </main>
@@ -1065,11 +676,7 @@ export const KioskPage: React.FC = () => {
           <div className="bg-white rounded-3xl border border-[#E4E7EB] shadow-2xl max-w-sm w-full p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center space-x-3">
-                <img
-                  src="/icon-192.png"
-                  alt="SPTech Kiosk"
-                  className="w-10 h-10 rounded-xl shadow-xs object-cover"
-                />
+                <img src="/icon-192.png" alt="SPTech Kiosk" className="w-10 h-10 rounded-xl shadow-xs object-cover" />
                 <div>
                   <h3 className="text-sm font-bold text-[#1A1D23]">Install App</h3>
                   <p className="text-[11px] text-slate-500">Add to your device home screen</p>

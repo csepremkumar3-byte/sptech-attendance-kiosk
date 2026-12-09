@@ -13,6 +13,7 @@ import LeaveBalance from './LeaveBalance.js';
 import LeaveRequest from './LeaveRequest.js';
 import AuditLog from './AuditLog.js';
 import FaceVerificationLog from './FaceVerificationLog.js';
+import SystemSetting from './SystemSetting.js';
 
 // Shift -> Employee
 Shift.hasMany(Employee, { foreignKey: 'shift_id', as: 'employees' });
@@ -98,4 +99,5 @@ export {
   LeaveRequest,
   AuditLog,
   FaceVerificationLog,
+  SystemSetting,
 };

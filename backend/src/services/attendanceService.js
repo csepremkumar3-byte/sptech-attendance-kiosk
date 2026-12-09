@@ -1,5 +1,5 @@
 import { Op } from 'sequelize';
-import { Attendance, Employee, Shift, Kiosk } from '../models/index.js';
+import { Attendance, Employee, Shift, Kiosk, SystemSetting } from '../models/index.js';
 
 const DUPLICATE_COOLDOWN_SECONDS = 240; // 4 minutes cooldown to prevent accidental duplicate punches
 export const MAX_MONTHLY_PERMISSIONS = 2;
@@ -105,7 +105,11 @@ export function parsePunchLogs(attRecord) {
  * 6. Permissions exhausted, personal exit taken, worker does NOT stay past shift ->
  *    effective hours < 8.00h -> shortfall_hours = 8.00 - effective -> salary deducted accordingly.
  */
-export function calculateAttendanceHours(attRecord, shift) {
+export function calculateAttendanceHours(attRecord, shift, employee = null) {
+  const empMeta = employee || attRecord?.employee || null;
+  const isPartTime = String(empMeta?.employment_type || 'FULL_TIME').toUpperCase() === 'PART_TIME';
+  const isNoLunchException = Boolean(empMeta?.no_lunch_punch);
+
   const logs = parsePunchLogs(attRecord);
 
   let totalWorkedMs = 0;
@@ -144,12 +148,35 @@ export function calculateAttendanceHours(attRecord, shift) {
 
   const insideHours = Math.round((totalWorkedMs / (1000 * 60 * 60)) * 100) / 100;
   const outsideHours = Math.round((totalOutsideMs / (1000 * 60 * 60)) * 100) / 100;
+  const officeSlipHours = Math.max(0, Math.round((Number(attRecord?.office_slip_hours) || 0) * 100) / 100);
 
-  // Standard 8.00-hour required daily tally
+  // Sunday detection (IST calendar day)
+  const dateObj = attRecord?.date ? new Date(attRecord.date + 'T12:00:00+05:30') : null;
+  const isSunday = dateObj ? dateObj.getDay() === 0 : false;
+
+  // PART-TIME RULE: Pure hourly salary (including full-day Sunday); NO OT, NO 8-hour shortfall penalty, NO permission burn
+  if (isPartTime) {
+    const totalPartTimeHours = Math.round((insideHours + officeSlipHours) * 100) / 100;
+    return {
+      inside_hours: insideHours,
+      office_slip_hours: officeSlipHours,
+      permission_hours_applied: 0,
+      hours_worked: totalPartTimeHours,
+      ot_hours: 0,
+      outside_hours: outsideHours,
+      outside_intervals: outsideIntervals,
+      shortfall_hours: 0,
+      required_hours: 0,
+      is_sunday_comp: false,
+      daily_status: 'PRESENT',
+    };
+  }
+
+  // Standard 8.00-hour required daily tally for Full-Time employees (including No-Lunch exception employees)
   let scheduledHours = 8.0;
   let isLate = false;
 
-  if (shift) {
+  if (shift && !isNoLunchException) {
     const shiftStart = parseTimeToDate(attRecord.date, shift.morning_in);
     let shiftEnd = parseTimeToDate(attRecord.date, shift.evening_out);
     let lunchStart = parseTimeToDate(attRecord.date, shift.lunch_out);
@@ -183,10 +210,12 @@ export function calculateAttendanceHours(attRecord, shift) {
         isLate = true;
       }
     }
+  } else if (shift && isNoLunchException) {
+    // 3 exception members: In & Out only to tally strictly 8.00 hours (no lunch punches required)
+    scheduledHours = 8.0;
   }
 
   // Verified Office Work Physical Slip hours count as valid company work
-  const officeSlipHours = Math.max(0, Math.round((Number(attRecord?.office_slip_hours) || 0) * 100) / 100);
   const workWithOfficeSlip = Math.round((insideHours + officeSlipHours) * 100) / 100;
 
   // Approved Monthly Permission (max 1.00 hr) ONLY tallies up to scheduledHours (never creates OT)
@@ -201,6 +230,7 @@ export function calculateAttendanceHours(attRecord, shift) {
   const effectiveWorked = Math.round((workWithOfficeSlip + appliedPermission) * 100) / 100;
 
   // Strict 8-hour tally before OT: only work strictly exceeding scheduledHours counts as OT
+  // If shift OT multiplier is explicitly 0, OT hours still recorded or 0? Keep ot_hours tracked, and otPay = 0 when multiplier = 0!
   const otHours = effectiveWorked > scheduledHours
     ? Math.round((effectiveWorked - scheduledHours) * 100) / 100
     : 0;
@@ -208,17 +238,19 @@ export function calculateAttendanceHours(attRecord, shift) {
   const lastLog = logs.length > 0 ? logs[logs.length - 1] : null;
   const hasCompletedSession = lastLog?.direction === 'OUT';
 
-  // Shortfall only counts once employee has completed at least one work session (or has an explicit slip/perm)
   const shortfallHours = (hasCompletedSession || effectiveWorked > 0) && effectiveWorked < scheduledHours
     ? Math.round((scheduledHours - effectiveWorked) * 100) / 100
     : 0;
 
   let dailyStatus = 'PRESENT';
-  if (isLate && appliedPermission === 0) {
+  if (isLate && appliedPermission === 0 && !isSunday) {
     dailyStatus = 'LATE';
   } else if (hasCompletedSession && effectiveWorked > 0 && effectiveWorked < (scheduledHours / 2)) {
     dailyStatus = 'HALF_DAY';
   }
+
+  // Full-Time employee working on Sunday -> automatically flagged as Sunday Compensatory Work (compensates religious holiday)
+  const isSundayComp = Boolean(isSunday && (logs.length > 0 || effectiveWorked > 0));
 
   return {
     inside_hours: insideHours,
@@ -230,6 +262,7 @@ export function calculateAttendanceHours(attRecord, shift) {
     outside_intervals: outsideIntervals,
     shortfall_hours: shortfallHours,
     required_hours: scheduledHours,
+    is_sunday_comp: isSundayComp,
     daily_status: dailyStatus,
   };
 }
@@ -244,10 +277,25 @@ export async function processPunch({
   punch_type, // Optional explicit legacy type (1-4); omitted for automatic alternating IN/OUT
   timestamp = new Date(),
   synced_offline = false,
-  offline_txn_id = null
+  offline_txn_id = null,
+  bypassStartDateCheck = false,
 }) {
   const punchDate = new Date(timestamp);
   const dateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(punchDate);
+
+  // 0. Check HR-configured Go-Live Attendance Start Date (blocks real kiosk punches before start date)
+  if (!bypassStartDateCheck) {
+    try {
+      const setting = await SystemSetting.findOne({ where: { key: 'attendance_start_date' } });
+      if (setting && setting.value && /^\d{4}-\d{2}-\d{2}$/.test(setting.value) && dateStr < setting.value) {
+        throw new Error(`Attendance marking starts on ${setting.value}.`);
+      }
+    } catch (settingErr) {
+      if (settingErr.message && settingErr.message.startsWith('Attendance marking starts on')) {
+        throw settingErr;
+      }
+    }
+  }
 
   // 1. Verify Employee is active
   const employee = await Employee.findByPk(employee_id, {
@@ -309,7 +357,7 @@ export async function processPunch({
 
     if (diffSeconds >= 0 && diffSeconds < DUPLICATE_COOLDOWN_SECONDS) {
       const lastTimeFormatted = formatShortTime(lastLog.timestamp);
-      const calc = calculateAttendanceHours(attendance, employee.shift);
+      const calc = calculateAttendanceHours(attendance, employee.shift, employee);
 
       return {
         alreadyPunched: true,
@@ -371,7 +419,11 @@ export async function processPunch({
 
       if (lastLog.direction === 'IN') {
         direction = 'OUT';
-        if (!attendance.lunch_out_punch && istHour >= 11.75 && istHour <= 15.0) {
+        if (employee.no_lunch_punch) {
+          // 3 exception members: In & Out only (no lunch out/in labels)
+          label = 'Evening Out';
+          attendance.evening_out_punch = punchDate;
+        } else if (!attendance.lunch_out_punch && istHour >= 11.75 && istHour <= 15.0) {
           label = 'Lunch Out';
           attendance.lunch_out_punch = punchDate;
         } else if (istHour >= 16.5 && attendance.lunch_in_punch) {
@@ -387,12 +439,12 @@ export async function processPunch({
         }
       } else {
         direction = 'IN';
-        if (lastLog.label === 'Lunch Out' && !attendance.lunch_in_punch) {
+        if (!employee.no_lunch_punch && lastLog.label === 'Lunch Out' && !attendance.lunch_in_punch) {
           label = 'Lunch In';
           attendance.lunch_in_punch = punchDate;
         } else {
           label = 'Punch In';
-          if (!attendance.lunch_in_punch) {
+          if (!employee.no_lunch_punch && !attendance.lunch_in_punch) {
             attendance.lunch_in_punch = punchDate;
           }
         }
@@ -415,20 +467,18 @@ export async function processPunch({
     attendance.evening_out_punch = new Date(outLogs[outLogs.length - 1].timestamp);
   }
 
-  // 7. Recalculate worked hours (8-hour tally), outside hours, shortfall, and OT
-  let calc = calculateAttendanceHours(attendance, employee.shift);
+  // 7. Recalculate worked hours (8-hour tally / Part-Time hourly), outside hours, shortfall, Sunday comp, and OT
+  let calc = calculateAttendanceHours(attendance, employee.shift, employee);
+  const isPartTime = String(employee.employment_type || 'FULL_TIME').toUpperCase() === 'PART_TIME';
 
-  // 7a. Automatic Monthly Permission (2 x 1hr/month):
-  // If worker completed an OUT punch with shortfall <= 1.00h (worked >= 7.00h and < 8.00h)
-  // and has monthly permissions remaining (< 2), automatically apply up to 1.00h to tally 8h.
-  // If worker later works enough inside hours to reach >= 8.00h on their own, automatically refund it!
-  if (direction === 'OUT' && !attendance.is_overridden) {
+  // 7a. Automatic Monthly Permission (2 x 1hr/month — Full-Time employees only):
+  if (!isPartTime && direction === 'OUT' && !attendance.is_overridden) {
     const baseWork = Math.round((calc.inside_hours + calc.office_slip_hours) * 100) / 100;
     const reqHours = calc.required_hours || 8.0;
 
     if (baseWork >= reqHours && Number(attendance.permission_hours) > 0) {
       attendance.permission_hours = 0;
-      calc = calculateAttendanceHours(attendance, employee.shift);
+      calc = calculateAttendanceHours(attendance, employee.shift, employee);
     } else if (baseWork >= (reqHours - MAX_PERMISSION_HOURS_PER_USE) && baseWork < reqHours && Number(attendance.permission_hours) === 0) {
       const ym = String(attendance.date).slice(0, 7);
       const [year, m] = ym.split('-').map(Number);
@@ -447,7 +497,7 @@ export async function processPunch({
           MAX_PERMISSION_HOURS_PER_USE,
           Math.round((reqHours - baseWork) * 100) / 100
         );
-        calc = calculateAttendanceHours(attendance, employee.shift);
+        calc = calculateAttendanceHours(attendance, employee.shift, employee);
       }
     }
   }
@@ -456,6 +506,7 @@ export async function processPunch({
   attendance.ot_hours = calc.ot_hours;
   attendance.outside_hours = calc.outside_hours;
   attendance.shortfall_hours = calc.shortfall_hours;
+  attendance.is_sunday_comp = Boolean(calc.is_sunday_comp);
   attendance.daily_status = calc.daily_status;
   if (kiosk_id) attendance.kiosk_id = kiosk_id;
   if (synced_offline) attendance.synced_offline = true;

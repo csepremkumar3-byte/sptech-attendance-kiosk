@@ -13,6 +13,7 @@ import * as payCtrl from '../controllers/payrollController.js';
 import * as bonusCtrl from '../controllers/bonusController.js';
 import * as repCtrl from '../controllers/reportsController.js';
 import * as audCtrl from '../controllers/auditController.js';
+import * as settingsCtrl from '../controllers/settingsController.js';
 
 const router = Router();
 
@@ -29,8 +30,14 @@ router.post('/face/identify-punch', faceCtrl.identifyAndPunch);
 router.post('/attendance/punch', attCtrl.punchAttendance);
 router.post('/attendance/sync-offline', attCtrl.syncOfflineBatch);
 
-// 3. Employees (HR can register onboarding details ONLY; Admin has full access + Job & Payroll Assignment)
+// 3. Employees (HR has 4 focused actions: Add, Edit HR details, Set Start Date, Test Face; Admin has full access)
+router.get('/hr/employees', authenticate, requireHrOrAdmin, empCtrl.getHrEmployees);
 router.post('/hr/employees', authenticate, requireHrOrAdmin, empCtrl.createEmployee);
+router.put('/hr/employees/:id', authenticate, requireHrOrAdmin, empCtrl.updateHrEmployee);
+router.post('/hr/test-face', authenticate, requireHrOrAdmin, faceCtrl.testFaceRecognition);
+router.get('/settings/attendance-start-date', settingsCtrl.getAttendanceStartDate);
+router.put('/settings/attendance-start-date', authenticate, requireHrOrAdmin, settingsCtrl.setAttendanceStartDate);
+
 router.get('/employees', authenticate, requireAdmin, empCtrl.getAllEmployees);
 router.get('/employees/:id', authenticate, requireAdmin, empCtrl.getEmployeeById);
 router.post('/employees', authenticate, requireAdmin, empCtrl.createEmployee);
@@ -51,6 +58,7 @@ router.patch('/kiosks/:id/toggle', authenticate, requireAdmin, kioskCtrl.toggleK
 router.get('/shifts', shiftCtrl.getAllShifts);
 router.post('/shifts', authenticate, requireAdmin, shiftCtrl.createShift);
 router.put('/shifts/:id', authenticate, requireAdmin, shiftCtrl.updateShift);
+router.delete('/shifts/:id', authenticate, requireAdmin, shiftCtrl.deleteShift);
 
 // 6. Attendance
 router.get('/attendance/today', authenticate, requireAdmin, attCtrl.getTodayAttendance);
@@ -88,9 +96,11 @@ router.get('/bonus', authenticate, requireAdmin, bonusCtrl.calculateBonus);
 router.get('/bonus/calculate', authenticate, requireAdmin, bonusCtrl.calculateBonus);
 router.get('/bonus/export', authenticate, requireAdmin, bonusCtrl.exportBonusCsv);
 
-// 11. Reports & Dashboard
+// 11. Reports & Dashboard (CSV & Excel .xlsx)
 router.get('/reports/dashboard', authenticate, repCtrl.getDashboardStats);
 router.get('/reports/attendance', authenticate, repCtrl.getAttendanceReport);
+router.get('/reports/attendance/excel', authenticate, requireAdmin, repCtrl.exportAttendanceExcel);
+router.get('/reports/salary/excel', authenticate, requireAdmin, repCtrl.exportSalaryExcel);
 
 // 12. Audit Logs
 router.get('/audit', authenticate, requireAdmin, audCtrl.getAuditLogs);

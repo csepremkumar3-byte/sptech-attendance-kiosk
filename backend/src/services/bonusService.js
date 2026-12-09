@@ -74,6 +74,55 @@ export async function calculateRangeBonus({
   const results = [];
 
   for (const emp of employees) {
+    // Part-Time employees are strictly excluded from Bonus (hourly pay only, no OT, no Bonus)
+    if (String(emp.employment_type || 'FULL_TIME').toUpperCase() === 'PART_TIME') {
+      if (!employeeId) continue;
+      results.push({
+        employee_id: emp.id,
+        id: emp.id,
+        name: emp.name,
+        employee_code: emp.employee_code,
+        department: emp.department || 'Part-Time',
+        designation: emp.designation || 'Part-Time Staff',
+        employment_type: 'PART_TIME',
+        notEligibleReason: 'Part-Time Employee (No Bonus)',
+        epf_number: '',
+        salary_per_hour: emp.salary_per_hour,
+        shift_name: emp.shift?.shift_name || 'Part-Time',
+        totalDaysWorked: 0,
+        totalEligibleSalary: 0,
+        totalOtHours: 0,
+        totalOtSalary: 0,
+        totalGrossEarnings: 0,
+        bonusPercentage: 0,
+        bonusFromBase: 0,
+        bonusIncentive: 0,
+        netBonus: 0,
+        netBonusPayable: 0,
+        employee: {
+          id: emp.id,
+          name: emp.name,
+          employee_code: emp.employee_code,
+          department: emp.department || 'Part-Time',
+          designation: emp.designation || 'Part-Time Staff',
+          employment_type: 'PART_TIME',
+        },
+        summary: {
+          totalDaysWorked: 0,
+          totalEligibleSalary: 0,
+          totalOtHours: 0,
+          totalOtSalary: 0,
+          totalGrossEarnings: 0,
+          bonusPercentage: 0,
+          bonusFromBase: 0,
+          bonusIncentive: 0,
+          netBonusPayable: 0,
+        },
+        monthlyBreakdown: [],
+      });
+      continue;
+    }
+
     const monthlyBreakdown = [];
     let periodDaysWorked = 0;
     let periodEligibleBaseSalary = 0; // EXCLUDES OT
