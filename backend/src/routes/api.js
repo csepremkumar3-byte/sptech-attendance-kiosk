@@ -69,9 +69,10 @@ router.get('/attendance/my', authenticate, requireEmployeeOrAdmin, attCtrl.getMy
 router.post('/attendance/override', authenticate, requireAdmin, attCtrl.overrideAttendance);
 router.post('/attendance/admin-manual-punch', authenticate, requireAdmin, attCtrl.adminManualPunch);
 
-// 7. Leaves
+// 7. Leaves (Admin manages Leave Types & approves/rejects; HR creates Leave Requests from Admin Leave Types)
 router.get('/leave-types', leaveCtrl.getLeaveTypes);
 router.post('/leave-types', authenticate, requireAdmin, leaveCtrl.createLeaveType);
+router.delete('/leave-types/:id', authenticate, requireAdmin, leaveCtrl.deleteLeaveType);
 router.get('/leaves/balances', authenticate, leaveCtrl.getLeaveBalances);
 router.get('/leaves', authenticate, leaveCtrl.getLeaveRequests);
 router.post('/leaves/apply', authenticate, leaveCtrl.applyLeave);

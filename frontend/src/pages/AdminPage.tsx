@@ -74,6 +74,7 @@ export const AdminPage: React.FC = () => {
   const [kiosks, setKiosks] = useState<any[]>([]);
   const [shifts, setShifts] = useState<any[]>([]);
   const [leaves, setLeaves] = useState<any[]>([]);
+  const [leaveTypes, setLeaveTypes] = useState<any[]>([]);
   const [advances, setAdvances] = useState<any[]>([]);
   const [payrolls, setPayrolls] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
@@ -105,6 +106,8 @@ export const AdminPage: React.FC = () => {
   const [editingShiftId, setEditingShiftId] = useState<number | null>(null);
   const [showAddKioskModal, setShowAddKioskModal] = useState(false);
   const [showAddAdvanceModal, setShowAddAdvanceModal] = useState(false);
+  const [showAddLeaveTypeModal, setShowAddLeaveTypeModal] = useState(false);
+  const [leaveTypeForm, setLeaveTypeForm] = useState({ name: '', annual_limit: '12', is_paid: true });
   const [showCustomReportModal, setShowCustomReportModal] = useState(false);
   const [showSalaryReviseModal, setShowSalaryReviseModal] = useState(false);
   const [selectedEmpForSalary, setSelectedEmpForSalary] = useState<any | null>(null);
@@ -252,11 +255,13 @@ export const AdminPage: React.FC = () => {
         const res = await apiRequest('/shifts');
         if (res.success) setShifts(res.shifts);
       } else if (activeTab === 'leaves') {
-        const [reqRes, empRes] = await Promise.all([
+        const [reqRes, typeRes, empRes] = await Promise.all([
           apiRequest('/leaves'),
+          apiRequest('/leave-types'),
           apiRequest('/employees'),
         ]);
         if (reqRes.success) setLeaves(reqRes.leaveRequests);
+        if (typeRes.success) setLeaveTypes(typeRes.leaveTypes || []);
         if (empRes.success) setEmployees(empRes.employees);
       } else if (activeTab === 'advances') {
         const [advRes, empRes] = await Promise.all([
@@ -761,6 +766,45 @@ export const AdminPage: React.FC = () => {
       }
     } catch (err: any) {
       alert(err.message);
+    }
+  };
+
+  // Admin-Only: Create Leave Type (listed automatically in HR Leave Type dropdown)
+  const handleCreateLeaveType = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leaveTypeForm.name.trim()) {
+      alert('Leave type name is required.');
+      return;
+    }
+    try {
+      const res = await apiRequest('/leave-types', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: leaveTypeForm.name.trim(),
+          annual_limit: parseFloat(leaveTypeForm.annual_limit) || 12,
+          is_paid: leaveTypeForm.is_paid,
+        }),
+      });
+      if (res.success) {
+        setShowAddLeaveTypeModal(false);
+        setLeaveTypeForm({ name: '', annual_limit: '12', is_paid: true });
+        loadData();
+      }
+    } catch (err: any) {
+      alert(err.message || 'Unable to create leave type.');
+    }
+  };
+
+  // Admin-Only: Delete Unused Leave Type
+  const handleDeleteLeaveType = async (lt: any) => {
+    if (!confirm(`Delete leave type "${lt.name}"?`)) return;
+    try {
+      const res = await apiRequest(`/leave-types/${lt.id}`, { method: 'DELETE' });
+      if (res.success) {
+        loadData();
+      }
+    } catch (err: any) {
+      alert(err.message || 'Unable to delete leave type.');
     }
   };
 
@@ -1834,15 +1878,52 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
-        {/* 6. LEAVES TAB (Created by HR; Approved / Rejected by Admin) */}
+        {/* 6. LEAVES TAB (Admin manages Leave Types & approves/rejects HR-submitted leaves) */}
         {activeTab === 'leaves' && (
           <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h1 className="text-2xl font-bold text-[#1A1D23] tracking-tight">Leaves</h1>
                 <p className="text-xs text-slate-500">
-                  Leave requests submitted by HR. Review details and approve or reject below.
+                  Manage leave types (listed in HR portal) and approve or reject leave requests submitted by HR.
                 </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddLeaveTypeModal(true)}
+                className="px-4 py-2 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-xs font-semibold text-white flex items-center space-x-1.5 transition cursor-pointer shadow-xs shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Leave Type</span>
+              </button>
+            </div>
+
+            {/* Configured Leave Types (Synced to HR Dropdown) */}
+            <div className="p-4 rounded-2xl bg-white border border-[#E4E7EB] shadow-2xs space-y-2.5">
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                Configured Leave Types ({leaveTypes.length})
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {leaveTypes.map((lt) => (
+                  <div
+                    key={lt.id}
+                    className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-[#F7F8FA] border border-[#E4E7EB] text-xs"
+                  >
+                    <span className="font-semibold text-slate-800">{lt.name}</span>
+                    <span className="text-[10px] text-slate-500 font-mono">({lt.annual_limit}d/yr)</span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLeaveType(lt)}
+                      title={`Delete ${lt.name}`}
+                      className="text-slate-400 hover:text-rose-600 transition cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+                {leaveTypes.length === 0 && (
+                  <span className="text-xs text-slate-400">No leave types added yet. Click "Add Leave Type" above.</span>
+                )}
               </div>
             </div>
 
@@ -3792,6 +3873,79 @@ export const AdminPage: React.FC = () => {
                   className="w-1/2 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold shadow-xs"
                 >
                   Record Advance
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ADD LEAVE TYPE (Admin Only — automatically synced to HR Leave Type dropdown) */}
+      {showAddLeaveTypeModal && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E4E7EB] rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl animate-in zoom-in-95">
+            <div className="flex items-center justify-between border-b border-[#E4E7EB] pb-3">
+              <div>
+                <h3 className="font-bold text-base text-[#1A1D23]">Add Leave Type</h3>
+                <p className="text-xs text-slate-500">Appears automatically in HR Create Leave dropdown</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddLeaveTypeModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateLeaveType} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-600 mb-1 font-semibold">Leave Type Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Earned Leave / Festival Leave"
+                  value={leaveTypeForm.name}
+                  onChange={(e) => setLeaveTypeForm({ ...leaveTypeForm, name: e.target.value })}
+                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 mb-1 font-semibold">Annual Limit (Days)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  value={leaveTypeForm.annual_limit}
+                  onChange={(e) => setLeaveTypeForm({ ...leaveTypeForm, annual_limit: e.target.value })}
+                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
+                />
+              </div>
+
+              <label className="flex items-center space-x-2 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={leaveTypeForm.is_paid}
+                  onChange={(e) => setLeaveTypeForm({ ...leaveTypeForm, is_paid: e.target.checked })}
+                  className="w-4 h-4 accent-[#1A73C7] rounded cursor-pointer"
+                />
+                <span className="font-semibold text-slate-700">Paid Leave</span>
+              </label>
+
+              <div className="pt-2 flex space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddLeaveTypeModal(false)}
+                  className="w-1/2 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="w-1/2 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold shadow-xs cursor-pointer"
+                >
+                  Save Leave Type
                 </button>
               </div>
             </form>

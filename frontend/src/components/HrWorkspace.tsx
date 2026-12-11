@@ -132,16 +132,14 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
   const [loadingDate, setLoadingDate] = useState(false);
   const [savingDate, setSavingDate] = useState(false);
 
-  // HR Create Leave state (Select Employee, Existing or Custom Leave Type, 0.5/1 Day, Reason)
+  // HR Create Leave state (Select Employee, Admin-configured Leave Type dropdown, 0.5/1 Day, Reason)
   const [leaveTypes, setLeaveTypes] = useState<Array<{ id: number; name: string; annual_limit: number }>>([]);
   const [hrLeaves, setHrLeaves] = useState<any[]>([]);
   const [loadingLeaves, setLoadingLeaves] = useState(false);
   const [submittingLeave, setSubmittingLeave] = useState(false);
   const [leaveForm, setLeaveForm] = useState({
     employee_id: '',
-    leave_type_mode: 'existing' as 'existing' | 'custom',
     leave_type_id: '',
-    custom_leave_type: '',
     from_date: getTodayIst(),
     to_date: getTodayIst(),
     number_of_days: '1',
@@ -396,12 +394,8 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
       setError('Please select an employee.');
       return;
     }
-    if (leaveForm.leave_type_mode === 'existing' && !leaveForm.leave_type_id) {
-      setError('Please select a leave type or switch to Custom Leave Type.');
-      return;
-    }
-    if (leaveForm.leave_type_mode === 'custom' && !leaveForm.custom_leave_type.trim()) {
-      setError('Please enter a custom leave type name.');
+    if (!leaveForm.leave_type_id) {
+      setError('Please select a leave type.');
       return;
     }
     const parsedDays = parseFloat(String(leaveForm.number_of_days));
@@ -418,18 +412,14 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
     setError(null);
     setSuccessMsg(null);
     try {
-      const payload: any = {
+      const payload = {
         employee_id: Number(leaveForm.employee_id),
+        leave_type_id: Number(leaveForm.leave_type_id),
         from_date: leaveForm.from_date,
         to_date: leaveForm.to_date,
         number_of_days: parsedDays,
         reason: leaveForm.reason.trim(),
       };
-      if (leaveForm.leave_type_mode === 'custom') {
-        payload.custom_leave_type = leaveForm.custom_leave_type.trim();
-      } else {
-        payload.leave_type_id = Number(leaveForm.leave_type_id);
-      }
 
       const res = await fetch('/api/hr/leaves', {
         method: 'POST',
@@ -444,9 +434,7 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
       setSuccessMsg(data.message || 'Leave request submitted for Admin approval.');
       setLeaveForm({
         employee_id: '',
-        leave_type_mode: 'existing',
         leave_type_id: '',
-        custom_leave_type: '',
         from_date: getTodayIst(),
         to_date: getTodayIst(),
         number_of_days: '1',
@@ -1296,7 +1284,7 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
             <div className="border-b border-[#E5E9F0] pb-3">
               <h2 className="text-sm font-bold text-slate-800">Create Leave Request</h2>
               <p className="text-xs text-slate-500">
-                Submit employee leave details (including custom leave types and 0.5-day half leaves). Admin will review and approve or reject.
+                Select employee and leave type configured by Admin (supports 0.5-day half leaves). Admin will review and approve or reject.
               </p>
             </div>
 
@@ -1320,47 +1308,20 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-slate-600 font-semibold">Leave Type *</label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLeaveForm({
-                          ...leaveForm,
-                          leave_type_mode: leaveForm.leave_type_mode === 'existing' ? 'custom' : 'existing',
-                          leave_type_id: '',
-                          custom_leave_type: '',
-                        })
-                      }
-                      className="text-[11px] font-semibold text-[#1A73C7] hover:underline cursor-pointer"
-                    >
-                      {leaveForm.leave_type_mode === 'existing' ? '+ Enter Custom Type' : 'Select Existing Type'}
-                    </button>
-                  </div>
-                  {leaveForm.leave_type_mode === 'existing' ? (
-                    <select
-                      required
-                      value={leaveForm.leave_type_id}
-                      onChange={(e) => setLeaveForm({ ...leaveForm, leave_type_id: e.target.value })}
-                      className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
-                    >
-                      <option value="">Choose Leave Type</option>
-                      {leaveTypes.map((lt) => (
-                        <option key={lt.id} value={lt.id}>
-                          {lt.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. Festival Leave / Personal Leave"
-                      value={leaveForm.custom_leave_type}
-                      onChange={(e) => setLeaveForm({ ...leaveForm, custom_leave_type: e.target.value })}
-                      className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
-                    />
-                  )}
+                  <label className="block text-slate-600 mb-1 font-semibold">Leave Type *</label>
+                  <select
+                    required
+                    value={leaveForm.leave_type_id}
+                    onChange={(e) => setLeaveForm({ ...leaveForm, leave_type_id: e.target.value })}
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
+                  >
+                    <option value="">Choose Leave Type</option>
+                    {leaveTypes.map((lt) => (
+                      <option key={lt.id} value={lt.id}>
+                        {lt.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
