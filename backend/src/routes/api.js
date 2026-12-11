@@ -30,11 +30,13 @@ router.post('/face/identify-punch', faceCtrl.identifyAndPunch);
 router.post('/attendance/punch', attCtrl.punchAttendance);
 router.post('/attendance/sync-offline', attCtrl.syncOfflineBatch);
 
-// 3. Employees (HR has 4 focused actions: Add, Edit HR details, Set Start Date, Test Face; Admin has full access)
+// 3. Employees & HR Actions (Add, Edit HR details, Set Start Date, Test Face, Create Leave)
 router.get('/hr/employees', authenticate, requireHrOrAdmin, empCtrl.getHrEmployees);
 router.post('/hr/employees', authenticate, requireHrOrAdmin, empCtrl.createEmployee);
 router.put('/hr/employees/:id', authenticate, requireHrOrAdmin, empCtrl.updateHrEmployee);
 router.post('/hr/test-face', authenticate, requireHrOrAdmin, faceCtrl.testFaceRecognition);
+router.get('/hr/leaves', authenticate, requireHrOrAdmin, leaveCtrl.getHrLeaveRequests);
+router.post('/hr/leaves', authenticate, requireHrOrAdmin, leaveCtrl.applyLeave);
 router.get('/settings/attendance-start-date', settingsCtrl.getAttendanceStartDate);
 router.put('/settings/attendance-start-date', authenticate, requireHrOrAdmin, settingsCtrl.setAttendanceStartDate);
 

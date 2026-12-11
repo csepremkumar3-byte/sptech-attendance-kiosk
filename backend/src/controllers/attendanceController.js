@@ -93,7 +93,7 @@ export async function adminManualPunch(req, res) {
       punch_type: punch_type || undefined,
       timestamp: punchTime,
       synced_offline: false,
-      bypassStartDateCheck: true,
+      bypassStartDateCheck: false,
     });
 
     await logAudit({

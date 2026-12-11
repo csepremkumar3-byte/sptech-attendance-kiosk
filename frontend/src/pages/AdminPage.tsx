@@ -74,7 +74,6 @@ export const AdminPage: React.FC = () => {
   const [kiosks, setKiosks] = useState<any[]>([]);
   const [shifts, setShifts] = useState<any[]>([]);
   const [leaves, setLeaves] = useState<any[]>([]);
-  const [leaveTypes, setLeaveTypes] = useState<any[]>([]);
   const [advances, setAdvances] = useState<any[]>([]);
   const [payrolls, setPayrolls] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
@@ -106,7 +105,7 @@ export const AdminPage: React.FC = () => {
   const [editingShiftId, setEditingShiftId] = useState<number | null>(null);
   const [showAddKioskModal, setShowAddKioskModal] = useState(false);
   const [showAddAdvanceModal, setShowAddAdvanceModal] = useState(false);
-  const [showAddLeaveModal, setShowAddLeaveModal] = useState(false);
+  const [showCustomReportModal, setShowCustomReportModal] = useState(false);
   const [showSalaryReviseModal, setShowSalaryReviseModal] = useState(false);
   const [selectedEmpForSalary, setSelectedEmpForSalary] = useState<any | null>(null);
   const [selectedEmpSalaryHistory, setSelectedEmpSalaryHistory] = useState<any[]>([]);
@@ -115,14 +114,16 @@ export const AdminPage: React.FC = () => {
   const [selectedEmpForProfile, setSelectedEmpForProfile] = useState<any | null>(null);
   const [showEmpProfileModal, setShowEmpProfileModal] = useState(false);
 
-  // Leave form inputs
-  const [leaveForm, setLeaveForm] = useState({
+  // Customizable Attendance Report state
+  const currentIstYear = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()).slice(0, 4);
+  const currentIstMonth = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()).slice(0, 7);
+  const [customReportForm, setCustomReportForm] = useState({
+    scope: 'default' as 'default' | 'employee' | 'all',
     employee_id: '',
-    leave_type_id: '',
-    from_date: new Date().toISOString().split('T')[0],
-    to_date: new Date().toISOString().split('T')[0],
-    number_of_days: '1',
-    reason: '',
+    period: 'monthly' as 'monthly' | 'quarterly' | 'yearly',
+    month: currentIstMonth,
+    year: currentIstYear,
+    quarter: '1',
   });
 
   // Payroll processing state
@@ -251,13 +252,11 @@ export const AdminPage: React.FC = () => {
         const res = await apiRequest('/shifts');
         if (res.success) setShifts(res.shifts);
       } else if (activeTab === 'leaves') {
-        const [reqRes, typeRes, empRes] = await Promise.all([
+        const [reqRes, empRes] = await Promise.all([
           apiRequest('/leaves'),
-          apiRequest('/leave-types'),
           apiRequest('/employees'),
         ]);
         if (reqRes.success) setLeaves(reqRes.leaveRequests);
-        if (typeRes.success) setLeaveTypes(typeRes.leaveTypes);
         if (empRes.success) setEmployees(empRes.employees);
       } else if (activeTab === 'advances') {
         const [advRes, empRes] = await Promise.all([
@@ -634,6 +633,68 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  // Customizable Attendance Report Download (Default, Selected Employee Monthly/Yearly, All Employees Monthly/Quarterly/Yearly)
+  const handleDownloadCustomAttendanceReport = async (format: 'excel' | 'pdf') => {
+    try {
+      const ext = format === 'excel' ? 'xlsx' : 'pdf';
+      const mime =
+        format === 'excel'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'application/pdf';
+
+      if (customReportForm.scope === 'default') {
+        await handleExportAttendanceReport(format);
+        setShowCustomReportModal(false);
+        return;
+      }
+
+      const params = new URLSearchParams();
+      let suffix = '';
+
+      if (customReportForm.scope === 'employee') {
+        if (!customReportForm.employee_id) {
+          alert('Please select an employee.');
+          return;
+        }
+        params.set('employee_id', customReportForm.employee_id);
+        if (customReportForm.period === 'yearly') {
+          params.set('period', 'yearly');
+          params.set('year', customReportForm.year);
+          suffix = `emp${customReportForm.employee_id}_Year_${customReportForm.year}`;
+        } else {
+          params.set('period', 'monthly');
+          params.set('month', customReportForm.month);
+          suffix = `emp${customReportForm.employee_id}_${customReportForm.month}`;
+        }
+      } else {
+        // All Employees: Monthly, Quarterly, or Yearly
+        if (customReportForm.period === 'yearly') {
+          params.set('period', 'yearly');
+          params.set('year', customReportForm.year);
+          suffix = `all_Year_${customReportForm.year}`;
+        } else if (customReportForm.period === 'quarterly') {
+          params.set('period', 'quarterly');
+          params.set('year', customReportForm.year);
+          params.set('quarter', customReportForm.quarter);
+          suffix = `all_${customReportForm.year}_Q${customReportForm.quarter}`;
+        } else {
+          params.set('period', 'monthly');
+          params.set('month', customReportForm.month);
+          suffix = `all_${customReportForm.month}`;
+        }
+      }
+
+      await downloadAuthenticatedFile(
+        `/api/reports/attendance/${format}?${params.toString()}`,
+        `SPTech_Attendance_${suffix}.${ext}`,
+        mime
+      );
+      setShowCustomReportModal(false);
+    } catch (err: any) {
+      alert(err.message || `Failed to export custom attendance ${format.toUpperCase()} report`);
+    }
+  };
+
   // Authenticated Monthly Salary Report Export (Excel .xlsx OR PDF .pdf — All or Individual Employee)
   const handleExportSalaryReport = async (
     format: 'excel' | 'pdf',
@@ -688,7 +749,7 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  // Approve / Reject Leave
+  // Approve / Reject Leave (Leave creation is handled by HR; Admin approves or rejects)
   const handleLeaveAction = async (leaveId: number, status: 'APPROVED' | 'REJECTED') => {
     try {
       const res = await apiRequest(`/leaves/${leaveId}/status`, {
@@ -697,40 +758,6 @@ export const AdminPage: React.FC = () => {
       });
       if (res.success) {
         loadData();
-      }
-    } catch (err: any) {
-      alert(err.message);
-    }
-  };
-
-  // Create / Record Leave
-  const handleCreateLeave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsedDays = parseFloat(String(leaveForm.number_of_days));
-    if (Number.isNaN(parsedDays) || parsedDays < 0.5) {
-      alert('Number of days must be at least 0.5 (half day).');
-      return;
-    }
-    try {
-      const res = await apiRequest('/leaves/apply', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...leaveForm,
-          number_of_days: parsedDays,
-        }),
-      });
-      if (res.success) {
-        setShowAddLeaveModal(false);
-        setLeaveForm({
-          employee_id: '',
-          leave_type_id: '',
-          from_date: new Date().toISOString().split('T')[0],
-          to_date: new Date().toISOString().split('T')[0],
-          number_of_days: '1',
-          reason: '',
-        });
-        loadData();
-        alert('Leave recorded successfully');
       }
     } catch (err: any) {
       alert(err.message);
@@ -1450,7 +1477,7 @@ export const AdminPage: React.FC = () => {
                   type="button"
                   onClick={() => handleExportAttendanceReport('excel')}
                   className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
-                  title={attendanceViewMode === 'heatmap' ? 'Download Selected Employee Excel Report' : 'Download Attendance Excel Report'}
+                  title="Download default Attendance Excel report"
                 >
                   <Download className="w-4 h-4" />
                   <span>Export Excel</span>
@@ -1460,34 +1487,28 @@ export const AdminPage: React.FC = () => {
                   type="button"
                   onClick={() => handleExportAttendanceReport('pdf')}
                   className="px-3.5 py-1.5 rounded-xl bg-[#0F4C81] hover:bg-[#1A73C7] text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
-                  title={attendanceViewMode === 'heatmap' ? 'Download Selected Employee PDF Report' : 'Download Attendance PDF Report'}
+                  title="Download default Attendance PDF report"
                 >
                   <Download className="w-4 h-4" />
                   <span>Export PDF</span>
                 </button>
 
-                {attendanceViewMode === 'heatmap' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleExportAttendanceReport('excel', null)}
-                      className="px-3 py-1.5 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-50 text-xs font-semibold text-emerald-800 flex items-center space-x-1 transition shadow-2xs cursor-pointer"
-                      title="Download All Employees Attendance Excel Report"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>All Excel</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleExportAttendanceReport('pdf', null)}
-                      className="px-3 py-1.5 rounded-xl bg-white border border-sky-300 hover:bg-sky-50 text-xs font-semibold text-[#0F4C81] flex items-center space-x-1 transition shadow-2xs cursor-pointer"
-                      title="Download All Employees Attendance PDF Report"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>All PDF</span>
-                    </button>
-                  </>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomReportForm((prev) => ({
+                      ...prev,
+                      employee_id: selectedWorkerId ? String(selectedWorkerId) : prev.employee_id,
+                      month: attendanceViewMode === 'heatmap' ? heatmapMonth : attendanceDate.slice(0, 7),
+                    }));
+                    setShowCustomReportModal(true);
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-white border border-[#1A73C7] hover:bg-sky-50 text-xs font-semibold text-[#1A73C7] flex items-center space-x-1.5 transition shadow-2xs cursor-pointer"
+                  title="Customize report: Default, Selected Employee (Monthly/Yearly), or All Employees (Monthly/Quarterly/Yearly)"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Custom Report</span>
+                </button>
               </div>
             </div>
 
@@ -1813,18 +1834,16 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
-        {/* 6. LEAVES TAB */}
+        {/* 6. LEAVES TAB (Created by HR; Approved / Rejected by Admin) */}
         {activeTab === 'leaves' && (
           <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <h1 className="text-2xl font-bold text-[#1A1D23] tracking-tight">Leaves</h1>
-              <button
-                onClick={() => setShowAddLeaveModal(true)}
-                className="px-4 py-2 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-xs font-semibold text-white flex items-center space-x-1.5 transition cursor-pointer shadow-xs"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Record Leave</span>
-              </button>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h1 className="text-2xl font-bold text-[#1A1D23] tracking-tight">Leaves</h1>
+                <p className="text-xs text-slate-500">
+                  Leave requests submitted by HR. Review details and approve or reject below.
+                </p>
+              </div>
             </div>
 
             <div className="overflow-x-auto rounded-2xl bg-white border border-[#E4E7EB] shadow-xs">
@@ -2073,11 +2092,17 @@ export const AdminPage: React.FC = () => {
                         <td className="p-3.5 font-mono text-rose-600 font-medium">-₹{(p.advanceSettlement || 0).toLocaleString()}</td>
                         <td className="p-3.5 font-mono font-bold text-[#0F4C81] text-sm">₹{p.estimatedTotal?.toLocaleString() || 0}</td>
                         <td className="p-3.5">
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            p.isFinalized ? 'bg-emerald-100 text-[#2FA84F]' : 'bg-amber-100 text-amber-700'
-                          }`}>
-                            {p.isFinalized ? 'Finalized & Approved' : 'Draft Ready'}
-                          </span>
+                          {p.isBeforeStartDate ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                              Starts {p.attendanceStartDate}
+                            </span>
+                          ) : (
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              p.isFinalized ? 'bg-emerald-100 text-[#2FA84F]' : 'bg-amber-100 text-amber-700'
+                            }`}>
+                              {p.isFinalized ? 'Finalized & Approved' : 'Draft Ready'}
+                            </span>
+                          )}
                         </td>
                         <td className="p-3.5 text-right space-x-1.5 whitespace-nowrap">
                           <button
@@ -2118,11 +2143,12 @@ export const AdminPage: React.FC = () => {
                           ) : (
                             <button
                               onClick={() => handleApproveEmployeePayroll(p.employee?.id)}
-                              disabled={payrollLoading}
-                              className="px-3 py-1.5 rounded-lg bg-[#2FA84F] hover:bg-emerald-600 disabled:opacity-50 text-white text-[11px] font-semibold transition inline-flex items-center space-x-1 shadow-xs cursor-pointer active:scale-95"
+                              disabled={payrollLoading || Boolean(p.isBeforeStartDate)}
+                              title={p.isBeforeStartDate ? `Starts on ${p.attendanceStartDate} (configured by HR)` : 'Approve & generate salary slip'}
+                              className="px-3 py-1.5 rounded-lg bg-[#2FA84F] hover:bg-emerald-600 disabled:opacity-40 text-white text-[11px] font-semibold transition inline-flex items-center space-x-1 shadow-xs cursor-pointer active:scale-95"
                             >
                               <CheckCircle className="w-3 h-3" />
-                              <span>Approve & Generate Slip</span>
+                              <span>{p.isBeforeStartDate ? `Starts ${p.attendanceStartDate}` : 'Approve & Generate Slip'}</span>
                             </button>
                           )}
                         </td>
@@ -3773,138 +3799,221 @@ export const AdminPage: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL: RECORD LEAVE */}
-      {showAddLeaveModal && (
+      {/* MODAL: CUSTOMIZABLE ATTENDANCE REPORT (Default, Selected Employee Monthly/Yearly, All Employees Monthly/Quarterly/Yearly — Excel & PDF with In/Out Timings) */}
+      {showCustomReportModal && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-[#E4E7EB] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl animate-in zoom-in-95">
-            <h3 className="font-bold text-base text-[#1A1D23]">Record Leave Application</h3>
-            <form onSubmit={handleCreateLeave} className="space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-[#E4E7EB] pb-3">
               <div>
-                <label className="block text-slate-600 mb-1 font-semibold">Select Employee</label>
-                <select
-                  required
-                  value={leaveForm.employee_id}
-                  onChange={(e) => setLeaveForm({ ...leaveForm, employee_id: e.target.value })}
-                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
-                >
-                  <option value="">Choose Employee</option>
-                  {employees.map((emp) => (
-                    <option key={emp.id} value={emp.id}>{emp.name} ({emp.employee_code})</option>
-                  ))}
-                </select>
+                <h3 className="font-bold text-base text-[#1A1D23]">Custom Attendance Report</h3>
+                <p className="text-xs text-slate-500">Includes full daily In & Out punch timings</p>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowCustomReportModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
+            <div className="space-y-3.5 text-xs">
+              {/* 1. Scope Selector */}
               <div>
-                <label className="block text-slate-600 mb-1 font-semibold">Leave Type</label>
-                <select
-                  required
-                  value={leaveForm.leave_type_id}
-                  onChange={(e) => setLeaveForm({ ...leaveForm, leave_type_id: e.target.value })}
-                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
-                >
-                  <option value="">Choose Type</option>
-                  {leaveTypes.map((lt) => (
-                    <option key={lt.id} value={lt.id}>{lt.name} (Limit: {lt.annual_limit} days)</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-slate-600 mb-1 font-semibold">From Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={leaveForm.from_date}
-                    onChange={(e) => setLeaveForm({ ...leaveForm, from_date: e.target.value })}
-                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
-                  />
+                <label className="block text-slate-600 mb-1.5 font-semibold">Report Scope</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCustomReportForm({ ...customReportForm, scope: 'default' })}
+                    className={`py-2 px-2 rounded-xl border font-semibold transition cursor-pointer ${
+                      customReportForm.scope === 'default'
+                        ? 'bg-[#1A73C7] text-white border-[#1A73C7]'
+                        : 'bg-[#F7F8FA] text-slate-700 border-[#E4E7EB] hover:bg-slate-100'
+                    }`}
+                  >
+                    Default
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCustomReportForm({
+                        ...customReportForm,
+                        scope: 'employee',
+                        period: customReportForm.period === 'quarterly' ? 'monthly' : customReportForm.period,
+                      })
+                    }
+                    className={`py-2 px-2 rounded-xl border font-semibold transition cursor-pointer ${
+                      customReportForm.scope === 'employee'
+                        ? 'bg-[#1A73C7] text-white border-[#1A73C7]'
+                        : 'bg-[#F7F8FA] text-slate-700 border-[#E4E7EB] hover:bg-slate-100'
+                    }`}
+                  >
+                    Selected Staff
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomReportForm({ ...customReportForm, scope: 'all' })}
+                    className={`py-2 px-2 rounded-xl border font-semibold transition cursor-pointer ${
+                      customReportForm.scope === 'all'
+                        ? 'bg-[#1A73C7] text-white border-[#1A73C7]'
+                        : 'bg-[#F7F8FA] text-slate-700 border-[#E4E7EB] hover:bg-slate-100'
+                    }`}
+                  >
+                    All Employees
+                  </button>
                 </div>
-                <div>
-                  <label className="block text-slate-600 mb-1 font-semibold">To Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={leaveForm.to_date}
-                    onChange={(e) => setLeaveForm({ ...leaveForm, to_date: e.target.value })}
-                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
-                  />
-                </div>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-slate-600 font-semibold">Number of Days</label>
-                  <div className="flex items-center space-x-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLeaveForm({
-                          ...leaveForm,
-                          number_of_days: '0.5',
-                          to_date: leaveForm.from_date,
-                        })
-                      }
-                      className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer transition ${
-                        String(leaveForm.number_of_days) === '0.5'
-                          ? 'bg-[#1A73C7] text-white border-[#1A73C7]'
-                          : 'bg-sky-50 text-[#1A73C7] border-sky-200 hover:bg-sky-100'
+              {customReportForm.scope === 'default' && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-[#E4E7EB] text-slate-600 text-[11px]">
+                  Downloads the default report for the current view ({attendanceViewMode === 'heatmap' ? `Selected Worker • ${heatmapMonth}` : `All Employees • ${attendanceDate.slice(0, 7)}`}).
+                </div>
+              )}
+
+              {/* 2. Employee Selector (for Selected Staff) */}
+              {customReportForm.scope === 'employee' && (
+                <div>
+                  <label className="block text-slate-600 mb-1 font-semibold">Select Employee *</label>
+                  <select
+                    value={customReportForm.employee_id}
+                    onChange={(e) => setCustomReportForm({ ...customReportForm, employee_id: e.target.value })}
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-semibold outline-none focus:border-[#1A73C7]"
+                  >
+                    <option value="">Choose Employee</option>
+                    {employees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name} ({emp.employee_code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* 3. Period Selector (Monthly / Yearly for Selected Staff; Monthly / Quarterly / Yearly for All) */}
+              {customReportForm.scope !== 'default' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-slate-600 mb-1.5 font-semibold">Report Period</label>
+                    <div
+                      className={`grid gap-1.5 ${
+                        customReportForm.scope === 'all' ? 'grid-cols-3' : 'grid-cols-2'
                       }`}
                     >
-                      0.5 Day (Half Day)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLeaveForm({ ...leaveForm, number_of_days: '1' })}
-                      className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer transition ${
-                        String(leaveForm.number_of_days) === '1'
-                          ? 'bg-[#1A73C7] text-white border-[#1A73C7]'
-                          : 'bg-slate-50 text-slate-600 border-[#E4E7EB] hover:bg-slate-100'
-                      }`}
-                    >
-                      1 Day
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomReportForm({ ...customReportForm, period: 'monthly' })}
+                        className={`py-2 rounded-xl border font-semibold transition cursor-pointer ${
+                          customReportForm.period === 'monthly'
+                            ? 'bg-sky-50 text-[#1A73C7] border-[#1A73C7]'
+                            : 'bg-[#F7F8FA] text-slate-600 border-[#E4E7EB]'
+                        }`}
+                      >
+                        Monthly
+                      </button>
+                      {customReportForm.scope === 'all' && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomReportForm({ ...customReportForm, period: 'quarterly' })}
+                          className={`py-2 rounded-xl border font-semibold transition cursor-pointer ${
+                            customReportForm.period === 'quarterly'
+                              ? 'bg-sky-50 text-[#1A73C7] border-[#1A73C7]'
+                              : 'bg-[#F7F8FA] text-slate-600 border-[#E4E7EB]'
+                          }`}
+                        >
+                          Quarterly
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setCustomReportForm({ ...customReportForm, period: 'yearly' })}
+                        className={`py-2 rounded-xl border font-semibold transition cursor-pointer ${
+                          customReportForm.period === 'yearly'
+                            ? 'bg-sky-50 text-[#1A73C7] border-[#1A73C7]'
+                            : 'bg-[#F7F8FA] text-slate-600 border-[#E4E7EB]'
+                        }`}
+                      >
+                        Yearly
+                      </button>
+                    </div>
                   </div>
+
+                  {customReportForm.period === 'monthly' && (
+                    <div>
+                      <label className="block text-slate-600 mb-1 font-semibold">Select Month</label>
+                      <input
+                        type="month"
+                        value={customReportForm.month}
+                        onChange={(e) => setCustomReportForm({ ...customReportForm, month: e.target.value })}
+                        className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-semibold outline-none focus:border-[#1A73C7]"
+                      />
+                    </div>
+                  )}
+
+                  {customReportForm.period === 'quarterly' && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-slate-600 mb-1 font-semibold">Year</label>
+                        <input
+                          type="number"
+                          min="2020"
+                          max="2035"
+                          value={customReportForm.year}
+                          onChange={(e) => setCustomReportForm({ ...customReportForm, year: e.target.value })}
+                          className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-semibold outline-none focus:border-[#1A73C7]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 mb-1 font-semibold">Quarter</label>
+                        <select
+                          value={customReportForm.quarter}
+                          onChange={(e) => setCustomReportForm({ ...customReportForm, quarter: e.target.value })}
+                          className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-semibold outline-none focus:border-[#1A73C7]"
+                        >
+                          <option value="1">Q1 (Jan – Mar)</option>
+                          <option value="2">Q2 (Apr – Jun)</option>
+                          <option value="3">Q3 (Jul – Sep)</option>
+                          <option value="4">Q4 (Oct – Dec)</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  {customReportForm.period === 'yearly' && (
+                    <div>
+                      <label className="block text-slate-600 mb-1 font-semibold">Select Year</label>
+                      <input
+                        type="number"
+                        min="2020"
+                        max="2035"
+                        value={customReportForm.year}
+                        onChange={(e) => setCustomReportForm({ ...customReportForm, year: e.target.value })}
+                        className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-semibold outline-none focus:border-[#1A73C7]"
+                      />
+                    </div>
+                  )}
                 </div>
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0.5"
-                  required
-                  value={leaveForm.number_of_days}
-                  onChange={(e) => setLeaveForm({ ...leaveForm, number_of_days: e.target.value })}
-                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
-                />
-              </div>
+              )}
 
-              <div>
-                <label className="block text-slate-600 mb-1 font-semibold">Reason</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Sick leave / Family function"
-                  value={leaveForm.reason}
-                  onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
-                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] outline-none focus:border-[#1A73C7]"
-                />
-              </div>
-
-              <div className="pt-2 flex space-x-2">
+              {/* Download Actions: Excel & PDF */}
+              <div className="pt-2 border-t border-[#E4E7EB] grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setShowAddLeaveModal(false)}
-                  className="w-1/2 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                  onClick={() => handleDownloadCustomAttendanceReport('excel')}
+                  className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center justify-center space-x-1.5 cursor-pointer shadow-xs"
                 >
-                  Cancel
+                  <Download className="w-4 h-4" />
+                  <span>Download Excel</span>
                 </button>
                 <button
-                  type="submit"
-                  className="w-1/2 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] text-white font-semibold shadow-xs cursor-pointer"
+                  type="button"
+                  onClick={() => handleDownloadCustomAttendanceReport('pdf')}
+                  className="py-2.5 rounded-xl bg-[#0F4C81] hover:bg-[#1A73C7] text-white font-semibold inline-flex items-center justify-center space-x-1.5 cursor-pointer shadow-xs"
                 >
-                  Submit Leave
+                  <Download className="w-4 h-4" />
+                  <span>Download PDF</span>
                 </button>
               </div>
-            </form>
+            </div>
           </div>
         </div>
       )}

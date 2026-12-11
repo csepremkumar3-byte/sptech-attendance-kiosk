@@ -1,5 +1,6 @@
 import { Op } from 'sequelize';
 import { Attendance, Employee, Shift, Kiosk, SystemSetting } from '../models/index.js';
+import { getEffectiveStartDateForEmployee } from '../controllers/settingsController.js';
 
 const DUPLICATE_COOLDOWN_SECONDS = 240; // 4 minutes cooldown to prevent accidental duplicate punches
 export const MAX_MONTHLY_PERMISSIONS = 2;
@@ -283,20 +284,6 @@ export async function processPunch({
   const punchDate = new Date(timestamp);
   const dateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(punchDate);
 
-  // 0. Check HR-configured Go-Live Attendance Start Date (blocks real kiosk punches before start date)
-  if (!bypassStartDateCheck) {
-    try {
-      const setting = await SystemSetting.findOne({ where: { key: 'attendance_start_date' } });
-      if (setting && setting.value && /^\d{4}-\d{2}-\d{2}$/.test(setting.value) && dateStr < setting.value) {
-        throw new Error(`Attendance marking starts on ${setting.value}.`);
-      }
-    } catch (settingErr) {
-      if (settingErr.message && settingErr.message.startsWith('Attendance marking starts on')) {
-        throw settingErr;
-      }
-    }
-  }
-
   // 1. Verify Employee is active
   const employee = await Employee.findByPk(employee_id, {
     include: [{ model: Shift, as: 'shift' }]
@@ -308,6 +295,14 @@ export async function processPunch({
 
   if (employee.status !== 'ACTIVE') {
     throw new Error('Attendance denied: Employee account is inactive');
+  }
+
+  // 2. Enforce HR-configured Start Date (Per-employee override OR Global start date)
+  if (!bypassStartDateCheck) {
+    const effectiveStartDate = await getEffectiveStartDateForEmployee(employee);
+    if (effectiveStartDate && dateStr < effectiveStartDate) {
+      throw new Error(`Attendance & punch-in for ${employee.name} is scheduled to start on ${effectiveStartDate}.`);
+    }
   }
 
   // 2. Verify Kiosk is active if kiosk_id provided

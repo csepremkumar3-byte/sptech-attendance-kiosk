@@ -212,28 +212,66 @@ export async function getAttendanceReport(req, res) {
 }
 
 /**
- * Excel (.xlsx) Export: Individual or All Employees In/Out Log & Working Days Summary
+ * Resolves flexible Attendance Report query filters:
+ * - Default (date or month)
+ * - Monthly (month=YYYY-MM)
+ * - Quarterly (period=quarterly&year=YYYY&quarter=1..4)
+ * - Yearly (period=yearly&year=YYYY)
+ * - Selected Employee (employee_id) or All Employees
+ */
+function resolveAttendanceDateFilter(query, todayIst) {
+  const { period, month, year, quarter, date, startDate, endDate, employee_id } = query;
+  const where = {};
+  if (employee_id) where.employee_id = parseInt(employee_id, 10);
+
+  let periodLabel = month || todayIst.slice(0, 7);
+  let periodDisplay = periodLabel;
+
+  if (period === 'yearly' || (year && !quarter && !month && !date && !startDate)) {
+    const y = parseInt(year || todayIst.slice(0, 4), 10);
+    where.date = { [Op.between]: [`${y}-01-01`, `${y}-12-31`] };
+    periodLabel = `Year_${y}`;
+    periodDisplay = `Yearly (${y}: Jan 1 - Dec 31)`;
+  } else if (period === 'quarterly' || (year && quarter)) {
+    const y = parseInt(year || todayIst.slice(0, 4), 10);
+    const q = Math.min(4, Math.max(1, parseInt(quarter || '1', 10)));
+    const qRanges = {
+      1: { start: `${y}-01-01`, end: `${y}-03-31`, title: `Q1 ${y} (Jan - Mar)` },
+      2: { start: `${y}-04-01`, end: `${y}-06-30`, title: `Q2 ${y} (Apr - Jun)` },
+      3: { start: `${y}-07-01`, end: `${y}-09-30`, title: `Q3 ${y} (Jul - Sep)` },
+      4: { start: `${y}-10-01`, end: `${y}-12-31`, title: `Q4 ${y} (Oct - Dec)` },
+    };
+    where.date = { [Op.between]: [qRanges[q].start, qRanges[q].end] };
+    periodLabel = `${y}_Q${q}`;
+    periodDisplay = `Quarterly - ${qRanges[q].title}`;
+  } else if (date) {
+    where.date = date;
+    periodLabel = date;
+    periodDisplay = `Daily (${date})`;
+  } else if (startDate && endDate) {
+    where.date = { [Op.between]: [startDate, endDate] };
+    periodLabel = `${startDate}_to_${endDate}`;
+    periodDisplay = `${startDate} to ${endDate}`;
+  } else {
+    const mStr = month && /^\d{4}-\d{2}$/.test(month) ? month : todayIst.slice(0, 7);
+    const [y, m] = mStr.split('-').map(Number);
+    const lastDay = new Date(y, m, 0).getDate();
+    where.date = { [Op.between]: [`${mStr}-01`, `${mStr}-${String(lastDay).padStart(2, '0')}`] };
+    periodLabel = mStr;
+    periodDisplay = `Monthly (${mStr})`;
+  }
+
+  return { where, periodLabel, periodDisplay, employee_id };
+}
+
+/**
+ * Excel (.xlsx) Export: Individual or All Employees In/Out Timings & Working Days Summary
+ * Supports Default, Monthly, Quarterly, and Yearly ranges.
  */
 export async function exportAttendanceExcel(req, res) {
   try {
     const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-    const { month = todayIst.slice(0, 7), date, startDate, endDate, employee_id } = req.query;
-
-    const where = {};
-    if (employee_id) where.employee_id = parseInt(employee_id, 10);
-
-    let periodLabel = month;
-    if (date) {
-      where.date = date;
-      periodLabel = date;
-    } else if (startDate && endDate) {
-      where.date = { [Op.between]: [startDate, endDate] };
-      periodLabel = `${startDate}_to_${endDate}`;
-    } else if (month && /^\d{4}-\d{2}$/.test(month)) {
-      const [y, m] = month.split('-').map(Number);
-      const lastDay = new Date(y, m, 0).getDate();
-      where.date = { [Op.between]: [`${month}-01`, `${month}-${String(lastDay).padStart(2, '0')}`] };
-    }
+    const { where, periodLabel, employee_id } = resolveAttendanceDateFilter(req.query, todayIst);
 
     const records = await Attendance.findAll({
       where,
@@ -570,28 +608,13 @@ function drawPdfTable(doc, title, headers, rows, colWidths) {
 }
 
 /**
- * PDF (.pdf) Export: Individual or All Employees In/Out Log & Working Days Summary
+ * PDF (.pdf) Export: Individual or All Employees In/Out Timings & Working Days Summary
+ * Supports Default, Monthly, Quarterly, and Yearly ranges.
  */
 export async function exportAttendancePdf(req, res) {
   try {
     const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-    const { month = todayIst.slice(0, 7), date, startDate, endDate, employee_id } = req.query;
-
-    const where = {};
-    if (employee_id) where.employee_id = parseInt(employee_id, 10);
-
-    let periodLabel = month;
-    if (date) {
-      where.date = date;
-      periodLabel = date;
-    } else if (startDate && endDate) {
-      where.date = { [Op.between]: [startDate, endDate] };
-      periodLabel = `${startDate}_to_${endDate}`;
-    } else if (month && /^\d{4}-\d{2}$/.test(month)) {
-      const [y, m] = month.split('-').map(Number);
-      const lastDay = new Date(y, m, 0).getDate();
-      where.date = { [Op.between]: [`${month}-01`, `${month}-${String(lastDay).padStart(2, '0')}`] };
-    }
+    const { where, periodLabel, periodDisplay, employee_id } = resolveAttendanceDateFilter(req.query, todayIst);
 
     const records = await Attendance.findAll({
       where,
@@ -647,8 +670,8 @@ export async function exportAttendancePdf(req, res) {
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
 
-      doc.fillColor('#0f4c81').font('Helvetica-Bold').fontSize(15).text('SPTech Enterprises Pvt Ltd — Attendance & Working Days Report', 32, 26);
-      doc.fillColor('#475569').font('Helvetica').fontSize(8.5).text(`Period: ${periodLabel}   |   Generated: ${todayIst}`, 32, 46);
+      doc.fillColor('#0f4c81').font('Helvetica-Bold').fontSize(15).text('SPTech Enterprises Pvt Ltd - Attendance & In/Out Timings Report', 32, 26);
+      doc.fillColor('#475569').font('Helvetica').fontSize(8.5).text(`Period: ${periodDisplay}   |   Scope: ${employee_id ? 'Selected Employee' : 'All Employees'}   |   Generated: ${todayIst}`, 32, 46);
       doc.moveDown(1.1);
 
       const summaryRows = [...empSummaryMap.values()].map((s) => {
@@ -690,6 +713,9 @@ export async function exportAttendancePdf(req, res) {
           }
         }
         const latestOut = [...parsedLogs].reverse().find((l) => l.direction === 'OUT')?.timestamp || r.evening_out_punch;
+        const allTimingsText = parsedLogs.length > 0
+          ? parsedLogs.map((l) => `${l.direction === 'IN' ? 'I' : 'O'}:${formatIstTime(l.timestamp).replace(' AM', 'a').replace(' PM', 'p')}`).join(' ')
+          : `${formatIstTime(r.morning_in_punch) || '-'} / ${formatIstTime(latestOut) || '-'}`;
         return {
           cells: [
             r.date,
@@ -700,20 +726,20 @@ export async function exportAttendancePdf(req, res) {
             formatIstTime(r.lunch_out_punch) || '-',
             formatIstTime(r.lunch_in_punch) || '-',
             formatIstTime(latestOut) || '-',
-            Number(r.hours_worked || 0).toFixed(2),
-            (r.employee?.employment_type === 'PART_TIME' ? 0 : Number(r.ot_hours || 0)).toFixed(2),
-            r.is_sunday_comp ? 'Yes' : 'No',
-            Number(r.shortfall_hours || 0).toFixed(2),
+            allTimingsText,
+            Number(r.hours_worked || 0).toFixed(1),
+            (r.employee?.employment_type === 'PART_TIME' ? 0 : Number(r.ot_hours || 0)).toFixed(1),
+            Number(r.shortfall_hours || 0).toFixed(1),
           ],
         };
       });
 
       drawPdfTable(
         doc,
-        '2. Daily In / Out Punch Log',
-        ['Date', 'Code', 'Employee Name', 'Status', 'Morning In', 'Lunch Out', 'Lunch In', 'Evening Out', 'Worked', 'OT Hrs', 'Sun Comp', 'Shortfall'],
+        '2. Daily In / Out Punch Timings',
+        ['Date', 'Code', 'Employee', 'Status', 'In', 'L-Out', 'L-In', 'Out', 'All In/Out Logs', 'Hrs', 'OT', 'Short'],
         logRows,
-        [62, 52, 128, 74, 58, 58, 58, 60, 50, 46, 48, 48]
+        [56, 44, 96, 60, 48, 46, 46, 48, 198, 34, 32, 34]
       );
 
       doc.end();

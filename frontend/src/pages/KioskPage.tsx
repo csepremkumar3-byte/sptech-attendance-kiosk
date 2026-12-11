@@ -20,6 +20,7 @@ export const KioskPage: React.FC = () => {
   const [attendanceSchedule, setAttendanceSchedule] = useState<{
     attendance_start_date: string;
     is_live: boolean;
+    any_employee_live?: boolean;
   } | null>(null);
 
   // Kiosk Operating Mode: Face Scan OR HR Portal (No worker manual attendance on Kiosk)
@@ -131,6 +132,10 @@ export const KioskPage: React.FC = () => {
           setAttendanceSchedule({
             attendance_start_date: scheduleRes.value.attendance_start_date,
             is_live: Boolean(scheduleRes.value.is_live),
+            any_employee_live:
+              scheduleRes.value.any_employee_live !== undefined
+                ? Boolean(scheduleRes.value.any_employee_live)
+                : Boolean(scheduleRes.value.is_live),
           });
         }
       } catch (err) {
@@ -324,7 +329,8 @@ export const KioskPage: React.FC = () => {
     setActiveMode('face');
   };
 
-  const isBeforeGoLive = attendanceSchedule && !attendanceSchedule.is_live;
+  const isBeforeGoLive =
+    attendanceSchedule && !attendanceSchedule.is_live && !attendanceSchedule.any_employee_live;
 
   return (
     <div className="min-h-screen bg-[#F7F8FA] text-[#1A1D23] flex flex-col justify-between selection:bg-[#1A73C7] selection:text-white">

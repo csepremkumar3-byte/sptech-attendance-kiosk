@@ -730,6 +730,7 @@ export async function getHrEmployees(req, res) {
         'education_details',
         'previous_experience',
         'employment_type',
+        'attendance_start_date',
         'rekognition_face_id',
       ],
       order: [['id', 'DESC']],

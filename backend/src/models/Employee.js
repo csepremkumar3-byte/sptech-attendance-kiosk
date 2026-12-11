@@ -60,6 +60,10 @@ const Employee = sequelize.define('Employee', {
     allowNull: false,
     defaultValue: false,
   },
+  attendance_start_date: {
+    type: DataTypes.DATEONLY, // Optional per-employee go-live start date configured by HR (overrides global start date)
+    allowNull: true,
+  },
   department: {
     type: DataTypes.STRING,
     allowNull: true,

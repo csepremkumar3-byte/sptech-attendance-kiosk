@@ -1,3 +1,4 @@
+import { Op, fn, col, where as seqWhere } from 'sequelize';
 import { LeaveType, LeaveBalance, LeaveRequest, Employee, Attendance } from '../models/index.js';
 import { logAudit } from '../services/auditService.js';
 
@@ -72,13 +73,35 @@ export async function getLeaveRequests(req, res) {
   }
 }
 
+export async function getHrLeaveRequests(req, res) {
+  try {
+    const requests = await LeaveRequest.findAll({
+      include: [
+        { model: Employee, as: 'employee', attributes: ['id', 'name'] },
+        { model: LeaveType, as: 'leaveType', attributes: ['id', 'name'] },
+      ],
+      order: [['id', 'DESC']],
+    });
+    return res.json({ success: true, leaveRequests: requests });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+}
+
 export async function applyLeave(req, res) {
   try {
     const employee_id = req.user?.role === 'employee' ? req.user.id : req.body.employee_id;
-    const { leave_type_id, from_date, to_date, number_of_days = 1, reason } = req.body;
+    const {
+      leave_type_id,
+      custom_leave_type,
+      from_date,
+      to_date,
+      number_of_days = 1,
+      reason,
+    } = req.body;
 
-    if (!employee_id || !leave_type_id || !from_date || !to_date || !reason) {
-      return res.status(400).json({ success: false, message: 'All leave application fields are required' });
+    if (!employee_id || (!leave_type_id && !String(custom_leave_type || '').trim()) || !from_date || !to_date || !String(reason || '').trim()) {
+      return res.status(400).json({ success: false, message: 'All leave application fields are required.' });
     }
 
     const parsedDays = parseFloat(number_of_days);
@@ -86,17 +109,65 @@ export async function applyLeave(req, res) {
       return res.status(400).json({ success: false, message: 'Number of leave days must be at least 0.5 (half day).' });
     }
 
+    // Resolve leave_type_id (supports HR custom leave type text — auto-reuses or creates cleanly)
+    let resolvedLeaveTypeId = leave_type_id ? parseInt(leave_type_id, 10) : null;
+    const cleanCustomName = String(custom_leave_type || '').trim();
+    if (!resolvedLeaveTypeId && cleanCustomName) {
+      const existingType = await LeaveType.findOne({
+        where: seqWhere(fn('LOWER', col('name')), cleanCustomName.toLowerCase()),
+      });
+      if (existingType) {
+        resolvedLeaveTypeId = existingType.id;
+      } else {
+        const createdType = await LeaveType.create({
+          name: cleanCustomName,
+          description: 'Custom leave type created by HR',
+          annual_limit: 12,
+          is_paid: true,
+        });
+        resolvedLeaveTypeId = createdType.id;
+      }
+    }
+
     const request = await LeaveRequest.create({
-      employee_id,
-      leave_type_id,
+      employee_id: parseInt(employee_id, 10),
+      leave_type_id: resolvedLeaveTypeId,
       from_date,
       to_date,
       number_of_days: Math.round(parsedDays * 100) / 100,
-      reason,
+      reason: String(reason).trim(),
       status: 'PENDING',
     });
 
-    return res.status(201).json({ success: true, message: 'Leave request submitted successfully', request });
+    const populated = await LeaveRequest.findByPk(request.id, {
+      include: [
+        { model: Employee, as: 'employee', attributes: ['id', 'name'] },
+        { model: LeaveType, as: 'leaveType', attributes: ['id', 'name'] },
+      ],
+    });
+
+    await logAudit({
+      admin_id: req.user?.id,
+      action: req.user?.role === 'hr' ? 'HR_CREATE_LEAVE' : 'APPLY_LEAVE',
+      module: 'LEAVE',
+      record_id: request.id,
+      new_value: {
+        employee_id: request.employee_id,
+        leave_type_id: resolvedLeaveTypeId,
+        custom_leave_type: cleanCustomName || undefined,
+        from_date,
+        to_date,
+        number_of_days: request.number_of_days,
+        createdByRole: req.user?.role,
+      },
+      req,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Leave request submitted for Admin approval.',
+      request: populated || request,
+    });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }

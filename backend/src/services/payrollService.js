@@ -1,6 +1,7 @@
 import { Op } from 'sequelize';
 import { Payroll, Employee, Attendance, Shift, Advance, SalarySlip } from '../models/index.js';
 import { generateSalarySlipPdf } from './pdfService.js';
+import { getEffectiveStartDateForEmployee, getTodayIst } from '../controllers/settingsController.js';
 
 /**
  * Calculates payroll preview for a given employee and month (YYYY-MM)
@@ -20,15 +21,23 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
   const lastDay = new Date(year, month, 0).getDate();
   const endDate = `${monthStr}-${String(lastDay).padStart(2, '0')}`;
 
-  // Fetch attendances in this month
-  const attendances = await Attendance.findAll({
-    where: {
-      employee_id: employeeId,
-      date: {
-        [Op.between]: [startDate, endDate]
-      }
-    }
-  });
+  // Respect HR-configured Go-Live Start Date (Per-Employee or Global)
+  const todayIst = getTodayIst();
+  const attendanceStartDate = await getEffectiveStartDateForEmployee(employee);
+  const isBeforeStartDate = todayIst < attendanceStartDate || endDate < attendanceStartDate;
+
+  // Fetch attendances on or after HR-allowed start date within this month
+  const effectiveFromDate = attendanceStartDate > startDate ? attendanceStartDate : startDate;
+  const attendances = effectiveFromDate <= endDate
+    ? await Attendance.findAll({
+        where: {
+          employee_id: employeeId,
+          date: {
+            [Op.between]: [effectiveFromDate, endDate]
+          }
+        }
+      })
+    : [];
 
   const isPartTime = String(employee.employment_type || 'FULL_TIME').toUpperCase() === 'PART_TIME';
 
@@ -142,6 +151,8 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
     employee,
     month: monthStr,
     isPartTime,
+    attendanceStartDate,
+    isBeforeStartDate,
     summary: {
       employmentType: isPartTime ? 'PART_TIME' : 'FULL_TIME',
       presentDays,
@@ -192,6 +203,12 @@ export async function processPayrollRecord({
   force = false,
 }) {
   const calc = await calculateEmployeeMonthlyPayroll(employee_id, month);
+
+  if (calc.isBeforeStartDate) {
+    throw new Error(
+      `Payroll processing for ${calc.employee?.name || 'employee'} starts on ${calc.attendanceStartDate} (configured by HR).`
+    );
+  }
 
   // Check if existing payroll exists
   let payroll = await Payroll.findOne({

@@ -6,6 +6,7 @@ import {
   UserPlus,
   UserCog,
   CalendarClock,
+  CalendarPlus,
   ScanFace,
   Search,
   RefreshCw,
@@ -98,10 +99,10 @@ interface HrEmployeeRecord {
 
 interface HrWorkspaceProps {
   token: string;
-  onStartDateUpdated?: (info: { attendance_start_date: string; is_live: boolean }) => void;
+  onStartDateUpdated?: (info: { attendance_start_date: string; is_live: boolean; any_employee_live?: boolean }) => void;
 }
 
-type HrAction = 'add' | 'edit' | 'schedule' | 'test';
+type HrAction = 'add' | 'edit' | 'schedule' | 'leave' | 'test';
 
 export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpdated }) => {
   const [activeAction, setActiveAction] = useState<HrAction>('add');
@@ -119,12 +120,33 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedEmp, setSelectedEmp] = useState<HrEmployeeRecord | null>(null);
 
-  // Attendance Start Date state
+  // Attendance Start Date state (All Employees + Individual Employee)
   const [startDate, setStartDate] = useState<string>(getTodayIst());
   const [todayIst, setTodayIst] = useState<string>(getTodayIst());
   const [isLive, setIsLive] = useState<boolean>(true);
+  const [scheduleScope, setScheduleScope] = useState<'all' | 'employee'>('all');
+  const [scheduleEmployeeId, setScheduleEmployeeId] = useState<string>('');
+  const [employeeSchedules, setEmployeeSchedules] = useState<
+    Array<{ id: number; name: string; attendance_start_date: string | null; effective_start_date: string; is_live: boolean }>
+  >([]);
   const [loadingDate, setLoadingDate] = useState(false);
   const [savingDate, setSavingDate] = useState(false);
+
+  // HR Create Leave state (Select Employee, Existing or Custom Leave Type, 0.5/1 Day, Reason)
+  const [leaveTypes, setLeaveTypes] = useState<Array<{ id: number; name: string; annual_limit: number }>>([]);
+  const [hrLeaves, setHrLeaves] = useState<any[]>([]);
+  const [loadingLeaves, setLoadingLeaves] = useState(false);
+  const [submittingLeave, setSubmittingLeave] = useState(false);
+  const [leaveForm, setLeaveForm] = useState({
+    employee_id: '',
+    leave_type_mode: 'existing' as 'existing' | 'custom',
+    leave_type_id: '',
+    custom_leave_type: '',
+    from_date: getTodayIst(),
+    to_date: getTodayIst(),
+    number_of_days: '1',
+    reason: '',
+  });
 
   // Test Face Recognition state
   const [testingFace, setTestingFace] = useState(false);
@@ -169,13 +191,35 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
         setStartDate(data.attendance_start_date || getTodayIst());
         setTodayIst(data.today_ist || getTodayIst());
         setIsLive(Boolean(data.is_live));
+        setEmployeeSchedules(data.employee_schedules || []);
+        onStartDateUpdated?.({
+          attendance_start_date: data.attendance_start_date || getTodayIst(),
+          is_live: Boolean(data.is_live),
+          any_employee_live: Boolean(data.any_employee_live ?? data.is_live),
+        });
       }
     } catch {
       // ignore
     } finally {
       setLoadingDate(false);
     }
-  }, []);
+  }, [onStartDateUpdated]);
+
+  const fetchHrLeavesData = useCallback(async () => {
+    setLoadingLeaves(true);
+    try {
+      const [typesRes, leavesRes] = await Promise.all([
+        fetch('/api/leave-types').then((r) => r.json()),
+        fetch('/api/hr/leaves', { headers: authHeaders() }).then((r) => r.json()),
+      ]);
+      if (typesRes?.success) setLeaveTypes(typesRes.leaveTypes || []);
+      if (leavesRes?.success) setHrLeaves(leavesRes.leaveRequests || []);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingLeaves(false);
+    }
+  }, [authHeaders]);
 
   useEffect(() => {
     fetchStartDate();
@@ -186,8 +230,12 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
       fetchHrEmployees();
     } else if (activeAction === 'schedule') {
       fetchStartDate();
+      fetchHrEmployees();
+    } else if (activeAction === 'leave') {
+      fetchHrEmployees();
+      fetchHrLeavesData();
     }
-  }, [activeAction, fetchHrEmployees, fetchStartDate]);
+  }, [activeAction, fetchHrEmployees, fetchStartDate, fetchHrLeavesData]);
 
   const switchAction = (action: HrAction) => {
     setActiveAction(action);
@@ -307,32 +355,108 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
     }
   };
 
-  const handleSaveStartDate = async (dateToSave: string) => {
+  const handleSaveStartDate = async (dateToSave: string, clearOverride = false) => {
+    if (scheduleScope === 'employee' && !scheduleEmployeeId) {
+      setError('Please select an employee first.');
+      return;
+    }
     setSavingDate(true);
     setError(null);
     setSuccessMsg(null);
     try {
+      const payload: any = {
+        attendance_start_date: dateToSave,
+      };
+      if (scheduleScope === 'employee') {
+        payload.employee_id = Number(scheduleEmployeeId);
+        if (clearOverride) payload.clear_override = true;
+      }
+
       const res = await fetch('/api/settings/attendance-start-date', {
         method: 'PUT',
         headers: authHeaders(),
-        body: JSON.stringify({ attendance_start_date: dateToSave }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.message || 'Unable to save attendance start date.');
       }
-      setStartDate(data.attendance_start_date);
-      setTodayIst(data.today_ist || getTodayIst());
-      setIsLive(Boolean(data.is_live));
-      setSuccessMsg(data.message || `Attendance start date saved (${data.attendance_start_date}).`);
-      onStartDateUpdated?.({
-        attendance_start_date: data.attendance_start_date,
-        is_live: Boolean(data.is_live),
-      });
+      setSuccessMsg(data.message || `Start date saved (${data.attendance_start_date}).`);
+      await fetchStartDate();
     } catch (err: any) {
       setError(err.message || 'Unable to update start date.');
     } finally {
       setSavingDate(false);
+    }
+  };
+
+  const handleSubmitLeave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leaveForm.employee_id) {
+      setError('Please select an employee.');
+      return;
+    }
+    if (leaveForm.leave_type_mode === 'existing' && !leaveForm.leave_type_id) {
+      setError('Please select a leave type or switch to Custom Leave Type.');
+      return;
+    }
+    if (leaveForm.leave_type_mode === 'custom' && !leaveForm.custom_leave_type.trim()) {
+      setError('Please enter a custom leave type name.');
+      return;
+    }
+    const parsedDays = parseFloat(String(leaveForm.number_of_days));
+    if (Number.isNaN(parsedDays) || parsedDays < 0.5) {
+      setError('Number of days must be at least 0.5 (Half Day).');
+      return;
+    }
+    if (!leaveForm.reason.trim()) {
+      setError('Please enter a reason for the leave.');
+      return;
+    }
+
+    setSubmittingLeave(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const payload: any = {
+        employee_id: Number(leaveForm.employee_id),
+        from_date: leaveForm.from_date,
+        to_date: leaveForm.to_date,
+        number_of_days: parsedDays,
+        reason: leaveForm.reason.trim(),
+      };
+      if (leaveForm.leave_type_mode === 'custom') {
+        payload.custom_leave_type = leaveForm.custom_leave_type.trim();
+      } else {
+        payload.leave_type_id = Number(leaveForm.leave_type_id);
+      }
+
+      const res = await fetch('/api/hr/leaves', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || 'Unable to create leave request.');
+      }
+
+      setSuccessMsg(data.message || 'Leave request submitted for Admin approval.');
+      setLeaveForm({
+        employee_id: '',
+        leave_type_mode: 'existing',
+        leave_type_id: '',
+        custom_leave_type: '',
+        from_date: getTodayIst(),
+        to_date: getTodayIst(),
+        number_of_days: '1',
+        reason: '',
+      });
+      await fetchHrLeavesData();
+    } catch (err: any) {
+      setError(err.message || 'Failed to submit leave request.');
+    } finally {
+      setSubmittingLeave(false);
     }
   };
 
@@ -754,8 +878,8 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
 
   return (
     <div className="space-y-5">
-      {/* 4 Clean HR Action Buttons */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* 5 Clean HR Action Buttons */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         <button
           type="button"
           onClick={() => switchAction('add')}
@@ -773,9 +897,9 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
             <UserPlus className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <span className="text-xs font-bold block leading-tight">Add New Employee</span>
+            <span className="text-xs font-bold block leading-tight">Add Employee</span>
             <span className={`text-[10px] block truncate mt-0.5 ${activeAction === 'add' ? 'text-sky-100' : 'text-slate-500'}`}>
-              Register & capture face
+              Register & face
             </span>
           </div>
         </button>
@@ -799,7 +923,7 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
           <div className="min-w-0">
             <span className="text-xs font-bold block leading-tight">Edit Employee</span>
             <span className={`text-[10px] block truncate mt-0.5 ${activeAction === 'edit' ? 'text-sky-100' : 'text-slate-500'}`}>
-              Update details or face
+              Update details
             </span>
           </div>
         </button>
@@ -830,6 +954,30 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
 
         <button
           type="button"
+          onClick={() => switchAction('leave')}
+          className={`p-3.5 rounded-2xl border text-left transition cursor-pointer flex items-center space-x-3 ${
+            activeAction === 'leave'
+              ? 'bg-[#1A73C7] border-[#1A73C7] text-white shadow-sm'
+              : 'bg-white border-[#E5E9F0] text-slate-700 hover:border-sky-300 hover:bg-sky-50/40'
+          }`}
+        >
+          <div
+            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+              activeAction === 'leave' ? 'bg-white/15 text-white' : 'bg-violet-50 text-violet-600'
+            }`}
+          >
+            <CalendarPlus className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <span className="text-xs font-bold block leading-tight">Create Leave</span>
+            <span className={`text-[10px] block truncate mt-0.5 ${activeAction === 'leave' ? 'text-sky-100' : 'text-slate-500'}`}>
+              Submit for approval
+            </span>
+          </div>
+        </button>
+
+        <button
+          type="button"
           onClick={() => switchAction('test')}
           className={`p-3.5 rounded-2xl border text-left transition cursor-pointer flex items-center space-x-3 ${
             activeAction === 'test'
@@ -847,7 +995,7 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
           <div className="min-w-0">
             <span className="text-xs font-bold block leading-tight">Test Face Scan</span>
             <span className={`text-[10px] block truncate mt-0.5 ${activeAction === 'test' ? 'text-sky-100' : 'text-slate-500'}`}>
-              Verify before go-live
+              Verify face
             </span>
           </div>
         </button>
@@ -965,70 +1113,127 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
         </div>
       )}
 
-      {/* Panel 3: Attendance Start Date */}
+      {/* Panel 3: Attendance, Punch-In & Payroll Start Date (All Employees or Individual Employee) */}
       {activeAction === 'schedule' && (
         <div className="bg-white border border-[#E5E9F0] rounded-2xl p-5 sm:p-6 shadow-2xs space-y-5">
-          <div className="border-b border-[#E5E9F0] pb-3">
-            <h2 className="text-sm font-bold text-slate-800">Attendance Start Date</h2>
-            <p className="text-xs text-slate-500">
-              Control when live kiosk attendance marking begins. Before this date, only registration and face tests run.
-            </p>
+          <div className="border-b border-[#E5E9F0] pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-800">Attendance, Punch-In & Payroll Start Date</h2>
+              <p className="text-xs text-slate-500">
+                Allow punch-in, attendance, and payroll to start Today, Tomorrow, or on a Custom Date — for all employees or an individual employee.
+              </p>
+            </div>
+            <div className="flex bg-[#F7F8FA] p-1 rounded-xl border border-[#E5E9F0] text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setScheduleScope('all');
+                  setError(null);
+                  setSuccessMsg(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
+                  scheduleScope === 'all' ? 'bg-[#1A73C7] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-800'
+                }`}
+              >
+                All Employees
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setScheduleScope('employee');
+                  setError(null);
+                  setSuccessMsg(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
+                  scheduleScope === 'employee' ? 'bg-[#1A73C7] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-800'
+                }`}
+              >
+                Individual Employee
+              </button>
+            </div>
           </div>
 
           {loadingDate ? (
             <div className="py-6 text-center text-xs text-slate-500">Loading schedule...</div>
           ) : (
             <div className="space-y-4">
-              <div
-                className={`p-4 rounded-2xl border flex items-center justify-between ${
-                  isLive
-                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-                    : 'bg-amber-50/80 border-amber-200 text-amber-900'
-                }`}
-              >
-                <div>
-                  <span className="text-xs font-bold block">
-                    {isLive ? 'Live Attendance Is Active' : `Live Attendance Starts on ${startDate}`}
-                  </span>
-                  <span className="text-[11px] opacity-80">
-                    Current Date: {todayIst} • Scheduled Start Date: {startDate}
-                  </span>
+              {scheduleScope === 'employee' ? (
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-600">Select Employee</label>
+                  <select
+                    value={scheduleEmployeeId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setScheduleEmployeeId(val);
+                      const found = employeeSchedules.find((s) => String(s.id) === val);
+                      if (found) setStartDate(found.effective_start_date);
+                    }}
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-xs text-slate-800 font-semibold outline-none focus:border-[#1A73C7] focus:bg-white"
+                  >
+                    <option value="">Choose an employee...</option>
+                    {employeeSchedules.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} — {s.is_live ? `Live (${s.effective_start_date})` : `Starts ${s.effective_start_date}`}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <span
-                  className={`px-3 py-1 rounded-full text-[11px] font-bold ${
-                    isLive ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'
+              ) : (
+                <div
+                  className={`p-4 rounded-2xl border flex items-center justify-between ${
+                    isLive
+                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                      : 'bg-amber-50/80 border-amber-200 text-amber-900'
                   }`}
                 >
-                  {isLive ? 'ACTIVE' : 'SCHEDULED'}
-                </span>
-              </div>
+                  <div>
+                    <span className="text-xs font-bold block">
+                      {isLive ? 'Live Attendance & Payroll Active (All Employees)' : `Scheduled to Start on ${startDate} (All Employees)`}
+                    </span>
+                    <span className="text-[11px] opacity-80">
+                      Current Date: {todayIst} • Global Start Date: {startDate}
+                    </span>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold ${
+                      isLive ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'
+                    }`}
+                  >
+                    {isLive ? 'ACTIVE' : 'SCHEDULED'}
+                  </span>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
-                  disabled={savingDate}
+                  disabled={savingDate || (scheduleScope === 'employee' && !scheduleEmployeeId)}
                   onClick={() => handleSaveStartDate(getTodayIst())}
                   className="p-3.5 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] hover:bg-emerald-50 hover:border-emerald-300 text-left transition cursor-pointer disabled:opacity-50"
                 >
-                  <span className="text-xs font-bold text-slate-800 block">Start Today ({getTodayIst()})</span>
-                  <span className="text-[11px] text-slate-500">Allow real kiosk attendance immediately</span>
+                  <span className="text-xs font-bold text-slate-800 block">Allow Today ({getTodayIst()})</span>
+                  <span className="text-[11px] text-slate-500">
+                    Start punch-in, attendance & payroll immediately
+                  </span>
                 </button>
 
                 <button
                   type="button"
-                  disabled={savingDate}
+                  disabled={savingDate || (scheduleScope === 'employee' && !scheduleEmployeeId)}
                   onClick={() => handleSaveStartDate(getTomorrowIst())}
                   className="p-3.5 rounded-xl border border-[#E5E9F0] bg-[#F7F8FA] hover:bg-amber-50 hover:border-amber-300 text-left transition cursor-pointer disabled:opacity-50"
                 >
-                  <span className="text-xs font-bold text-slate-800 block">Start Tomorrow ({getTomorrowIst()})</span>
-                  <span className="text-[11px] text-slate-500">Hold real attendance until tomorrow morning</span>
+                  <span className="text-xs font-bold text-slate-800 block">Allow Tomorrow ({getTomorrowIst()})</span>
+                  <span className="text-[11px] text-slate-500">
+                    Hold punch-in, attendance & payroll until tomorrow
+                  </span>
                 </button>
               </div>
 
               <div className="pt-2 border-t border-[#E5E9F0] flex flex-col sm:flex-row sm:items-end gap-3">
                 <div className="flex-1">
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Or Choose Custom Start Date
+                    Or Choose Custom Start Date ({scheduleScope === 'employee' ? 'Selected Employee' : 'All Employees'})
                   </label>
                   <input
                     type="date"
@@ -1039,15 +1244,273 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({ token, onStartDateUpda
                 </div>
                 <button
                   type="button"
-                  disabled={savingDate || !startDate}
+                  disabled={savingDate || !startDate || (scheduleScope === 'employee' && !scheduleEmployeeId)}
                   onClick={() => handleSaveStartDate(startDate)}
                   className="px-5 py-2 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shadow-2xs"
                 >
                   {savingDate ? 'Saving...' : 'Save Start Date'}
                 </button>
               </div>
+
+              {/* Employee Start Date Schedule Summary */}
+              {employeeSchedules.length > 0 && (
+                <div className="pt-3 border-t border-[#E5E9F0] space-y-2">
+                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                    Employee Schedule Overview ({employeeSchedules.length})
+                  </span>
+                  <div className="max-h-52 overflow-y-auto divide-y divide-[#E5E9F0] border border-[#E5E9F0] rounded-xl">
+                    {employeeSchedules.map((s) => (
+                      <div key={s.id} className="px-3.5 py-2 flex items-center justify-between text-xs bg-white">
+                        <div className="flex items-center space-x-2 min-w-0">
+                          <span className="font-semibold text-slate-800 truncate">{s.name}</span>
+                          {s.attendance_start_date && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[#0F4C81] text-[10px] font-semibold">
+                              Custom
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center space-x-2 shrink-0">
+                          <span className="font-mono text-[11px] text-slate-600">{s.effective_start_date}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              s.is_live ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {s.is_live ? 'Live' : 'Scheduled'}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Panel 4: Create Leave (HR Creates; Admin Approves / Rejects) */}
+      {activeAction === 'leave' && (
+        <div className="space-y-5">
+          <div className="bg-white border border-[#E5E9F0] rounded-2xl p-5 sm:p-6 shadow-2xs space-y-4">
+            <div className="border-b border-[#E5E9F0] pb-3">
+              <h2 className="text-sm font-bold text-slate-800">Create Leave Request</h2>
+              <p className="text-xs text-slate-500">
+                Submit employee leave details (including custom leave types and 0.5-day half leaves). Admin will review and approve or reject.
+              </p>
+            </div>
+
+            <form onSubmit={handleSubmitLeave} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 mb-1 font-semibold">Select Employee *</label>
+                  <select
+                    required
+                    value={leaveForm.employee_id}
+                    onChange={(e) => setLeaveForm({ ...leaveForm, employee_id: e.target.value })}
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
+                  >
+                    <option value="">Choose Employee</option>
+                    {employees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-slate-600 font-semibold">Leave Type *</label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLeaveForm({
+                          ...leaveForm,
+                          leave_type_mode: leaveForm.leave_type_mode === 'existing' ? 'custom' : 'existing',
+                          leave_type_id: '',
+                          custom_leave_type: '',
+                        })
+                      }
+                      className="text-[11px] font-semibold text-[#1A73C7] hover:underline cursor-pointer"
+                    >
+                      {leaveForm.leave_type_mode === 'existing' ? '+ Enter Custom Type' : 'Select Existing Type'}
+                    </button>
+                  </div>
+                  {leaveForm.leave_type_mode === 'existing' ? (
+                    <select
+                      required
+                      value={leaveForm.leave_type_id}
+                      onChange={(e) => setLeaveForm({ ...leaveForm, leave_type_id: e.target.value })}
+                      className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
+                    >
+                      <option value="">Choose Leave Type</option>
+                      {leaveTypes.map((lt) => (
+                        <option key={lt.id} value={lt.id}>
+                          {lt.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Festival Leave / Personal Leave"
+                      value={leaveForm.custom_leave_type}
+                      onChange={(e) => setLeaveForm({ ...leaveForm, custom_leave_type: e.target.value })}
+                      className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-600 mb-1 font-semibold">From Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={leaveForm.from_date}
+                    onChange={(e) =>
+                      setLeaveForm({
+                        ...leaveForm,
+                        from_date: e.target.value,
+                        to_date: e.target.value > leaveForm.to_date ? e.target.value : leaveForm.to_date,
+                      })
+                    }
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 mb-1 font-semibold">To Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={leaveForm.to_date}
+                    onChange={(e) => setLeaveForm({ ...leaveForm, to_date: e.target.value })}
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-slate-600 font-semibold">Number of Days *</label>
+                    <div className="flex items-center space-x-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLeaveForm({
+                            ...leaveForm,
+                            number_of_days: '0.5',
+                            to_date: leaveForm.from_date,
+                          })
+                        }
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer ${
+                          String(leaveForm.number_of_days) === '0.5'
+                            ? 'bg-[#1A73C7] text-white border-[#1A73C7]'
+                            : 'bg-sky-50 text-[#1A73C7] border-sky-200 hover:bg-sky-100'
+                        }`}
+                      >
+                        0.5 Day (Half Day)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLeaveForm({ ...leaveForm, number_of_days: '1' })}
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer ${
+                          String(leaveForm.number_of_days) === '1'
+                            ? 'bg-[#1A73C7] text-white border-[#1A73C7]'
+                            : 'bg-slate-50 text-slate-600 border-[#E4E7EB] hover:bg-slate-100'
+                        }`}
+                      >
+                        1 Day
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    required
+                    value={leaveForm.number_of_days}
+                    onChange={(e) => setLeaveForm({ ...leaveForm, number_of_days: e.target.value })}
+                    className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-600 mb-1 font-semibold">Reason *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Enter leave reason"
+                  value={leaveForm.reason}
+                  onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
+                  className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-slate-800 outline-none focus:border-[#1A73C7] focus:bg-white"
+                />
+              </div>
+
+              <div className="pt-1 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={submittingLeave}
+                  className="px-6 py-2.5 rounded-xl bg-[#1A73C7] hover:bg-[#0F4C81] disabled:opacity-50 text-white font-semibold shadow-2xs cursor-pointer active:scale-95"
+                >
+                  {submittingLeave ? 'Submitting...' : 'Submit Leave for Admin Approval'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Submitted Leave Requests Status */}
+          <div className="bg-white border border-[#E5E9F0] rounded-2xl p-5 shadow-2xs space-y-3">
+            <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">Submitted Leave Requests</h3>
+            {loadingLeaves ? (
+              <p className="text-xs text-slate-400 py-4 text-center">Loading leave requests...</p>
+            ) : hrLeaves.length === 0 ? (
+              <p className="text-xs text-slate-400 py-4 text-center">No leave requests submitted yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#F7F8FA] text-slate-500 text-[10px] uppercase border-b border-[#E5E9F0]">
+                    <tr>
+                      <th className="p-2.5">Employee</th>
+                      <th className="p-2.5">Leave Type</th>
+                      <th className="p-2.5">Dates</th>
+                      <th className="p-2.5">Days</th>
+                      <th className="p-2.5">Reason</th>
+                      <th className="p-2.5 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5E9F0]">
+                    {hrLeaves.map((l) => (
+                      <tr key={l.id}>
+                        <td className="p-2.5 font-semibold text-slate-800">{l.employee?.name || '-'}</td>
+                        <td className="p-2.5 text-[#1A73C7] font-semibold">{l.leaveType?.name || '-'}</td>
+                        <td className="p-2.5 font-mono text-slate-600">{l.from_date} to {l.to_date}</td>
+                        <td className="p-2.5 font-semibold">{l.number_of_days}</td>
+                        <td className="p-2.5 text-slate-600 max-w-xs truncate">{l.reason}</td>
+                        <td className="p-2.5 text-right">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              l.status === 'APPROVED'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : l.status === 'REJECTED'
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {l.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

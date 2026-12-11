@@ -98,9 +98,13 @@ export async function processAllPayroll(req, res) {
       }
     }
 
+    const succeeded = results.filter((r) => r.success).length;
+    const skipped = results.filter((r) => !r.success).length;
     return res.json({
       success: true,
-      message: `Processed batch payroll for ${results.length} employees`,
+      message: skipped > 0
+        ? `Processed payroll for ${succeeded} employee(s). Skipped ${skipped} employee(s) whose HR start date has not arrived yet.`
+        : `Processed batch payroll for ${succeeded} employees`,
       results,
     });
   } catch (err) {
