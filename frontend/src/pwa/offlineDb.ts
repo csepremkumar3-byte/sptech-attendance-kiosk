@@ -16,46 +16,69 @@ const DB_NAME = 'SPTechKioskDB';
 const DB_VERSION = 1;
 
 export async function getDb() {
-  return openDB(DB_NAME, DB_VERSION, {
-    upgrade(db) {
-      if (!db.objectStoreNames.contains('offlinePunches')) {
-        const store = db.createObjectStore('offlinePunches', {
-          keyPath: 'id',
-          autoIncrement: true,
-        });
-        store.createIndex('by-synced', 'synced');
-        store.createIndex('by-txn', 'offline_txn_id', { unique: true });
-      }
-    },
-  });
+  try {
+    if (typeof window === 'undefined' || !('indexedDB' in window) || !window.indexedDB) {
+      return null;
+    }
+    return await openDB(DB_NAME, DB_VERSION, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains('offlinePunches')) {
+          const store = db.createObjectStore('offlinePunches', {
+            keyPath: 'id',
+            autoIncrement: true,
+          });
+          store.createIndex('by-synced', 'synced');
+          store.createIndex('by-txn', 'offline_txn_id', { unique: true });
+        }
+      },
+    });
+  } catch {
+    // Gracefully handle restricted browser contexts where IndexedDB is denied
+    return null;
+  }
 }
 
 export async function storeOfflinePunch(punch: Omit<OfflinePunch, 'id' | 'synced'>) {
-  const db = await getDb();
-  return db.add('offlinePunches', {
-    ...punch,
-    synced: false,
-  });
+  try {
+    const db = await getDb();
+    if (!db) return null;
+    return await db.add('offlinePunches', {
+      ...punch,
+      synced: false,
+    });
+  } catch {
+    return null;
+  }
 }
 
 export async function getPendingOfflinePunches(): Promise<OfflinePunch[]> {
-  const db = await getDb();
-  const tx = db.transaction('offlinePunches', 'readonly');
-  const index = tx.store.index('by-synced');
-  return index.getAll(IDBKeyRange.only(false));
+  try {
+    const db = await getDb();
+    if (!db) return [];
+    const tx = db.transaction('offlinePunches', 'readonly');
+    const index = tx.store.index('by-synced');
+    return await index.getAll(IDBKeyRange.only(false));
+  } catch {
+    return [];
+  }
 }
 
 export async function markPunchesAsSynced(txnIds: string[]) {
-  const db = await getDb();
-  const tx = db.transaction('offlinePunches', 'readwrite');
-  for (const txnId of txnIds) {
-    const item = await tx.store.index('by-txn').get(txnId);
-    if (item && item.id) {
-      item.synced = true;
-      await tx.store.put(item);
+  try {
+    const db = await getDb();
+    if (!db) return;
+    const tx = db.transaction('offlinePunches', 'readwrite');
+    for (const txnId of txnIds) {
+      const item = await tx.store.index('by-txn').get(txnId);
+      if (item && item.id) {
+        item.synced = true;
+        await tx.store.put(item);
+      }
     }
+    await tx.done;
+  } catch {
+    // Ignore storage denial
   }
-  await tx.done;
 }
 
 export async function syncOfflinePunchesWithServer(): Promise<{ syncedCount: number; errors: any[] }> {

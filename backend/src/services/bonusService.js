@@ -1,6 +1,7 @@
 import { Op } from 'sequelize';
 import { Employee, Attendance, Shift, Payroll } from '../models/index.js';
 import { calculateEmployeeMonthlyPayroll } from './payrollService.js';
+import { getTodayIst } from '../controllers/settingsController.js';
 
 /**
  * Helper to generate sequential list of YYYY-MM strings between start and end
@@ -130,13 +131,18 @@ export async function calculateRangeBonus({
     let periodOtSalary = 0; // Tracked separately, NOT included in bonus
     let periodGrossTotalSalary = 0;
 
+    const currentMonthIst = getTodayIst().slice(0, 7);
+
     for (const m of monthList) {
       const monthLabel = formatMonthLabel(m);
 
-      // Check if a finalized payroll record already exists for this employee and month
-      const existingPayroll = await Payroll.findOne({
-        where: { employee_id: emp.id, month: m }
-      });
+      // For the current active month, always calculate dynamically from live attendance & latest hourly rate
+      // so salary rate edits reflect immediately without stale frozen payroll values.
+      const existingPayroll = m === currentMonthIst
+        ? null
+        : await Payroll.findOne({
+            where: { employee_id: emp.id, month: m }
+          });
 
       let daysCount = 0;
       let monthBaseSalary = 0;
@@ -161,12 +167,18 @@ export async function calculateRangeBonus({
           }
         });
 
-        // Approximate OT hours from payroll
-        const hourlyRate = emp.salary_per_hour || 150;
-        const multiplier = emp.shift?.ot_rate_multiplier ?? 1.0;
-        monthOtHours = monthOtSalary > 0 ? Math.round((monthOtSalary / (hourlyRate * multiplier)) * 100) / 100 : 0;
+        // Approximate OT hours from payroll safely (preserving 0 rates/multipliers)
+        const hourlyRate = emp.salary_per_hour !== null && emp.salary_per_hour !== undefined
+          ? Number(emp.salary_per_hour)
+          : 0;
+        const multiplier = emp.shift?.ot_rate_multiplier !== null && emp.shift?.ot_rate_multiplier !== undefined
+          ? Number(emp.shift.ot_rate_multiplier)
+          : 1.0;
+        monthOtHours = (monthOtSalary > 0 && hourlyRate * multiplier > 0)
+          ? Math.round((monthOtSalary / (hourlyRate * multiplier)) * 100) / 100
+          : 0;
       } else {
-        // Calculate dynamically from attendance
+        // Calculate dynamically from attendance & current employee hourly rate
         const calc = await calculateEmployeeMonthlyPayroll(emp.id, m);
         daysCount = calc.summary.presentDays + calc.summary.halfDays * 0.5;
         monthBaseSalary = calc.basePay;
@@ -214,7 +226,8 @@ export async function calculateRangeBonus({
       employee_code: emp.employee_code,
       department: emp.department || 'Operations',
       designation: emp.designation || 'Staff',
-      epf_number: emp.epf_number || `TN/MAS/0048123/${emp.employee_code}`,
+      epf_number: emp.pf_enabled ? (emp.epf_number || `TN/MAS/0048123/${emp.employee_code}`) : '',
+      pf_enabled: Boolean(emp.pf_enabled),
       salary_per_hour: emp.salary_per_hour,
       shift_name: emp.shift?.shift_name || 'General',
       totalDaysWorked: Math.round(periodDaysWorked * 10) / 10,
@@ -233,7 +246,8 @@ export async function calculateRangeBonus({
         employee_code: emp.employee_code,
         department: emp.department || 'Operations',
         designation: emp.designation || 'Staff',
-        epf_number: emp.epf_number || `TN/MAS/0048123/${emp.employee_code}`,
+        epf_number: emp.pf_enabled ? (emp.epf_number || `TN/MAS/0048123/${emp.employee_code}`) : '',
+        pf_enabled: Boolean(emp.pf_enabled),
         salary_per_hour: emp.salary_per_hour,
         shift_name: emp.shift?.shift_name || 'General',
       },

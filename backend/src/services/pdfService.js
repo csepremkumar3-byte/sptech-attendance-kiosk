@@ -1,6 +1,7 @@
 import PDFDocument from 'pdfkit';
 import { Payroll, Employee, Shift, Attendance, SalarySlip } from '../models/index.js';
 import { Op } from 'sequelize';
+import { getTodayIst } from '../controllers/settingsController.js';
 
 // Helper to convert numbers to words (Indian financial format)
 function numberToWords(num) {
@@ -66,7 +67,38 @@ export async function generateSalarySlipBuffer(payrollId) {
 
   const employee = payroll.employee;
   const isPartTime = String(employee?.employment_type || 'FULL_TIME').toUpperCase() === 'PART_TIME';
+  const pfEnabled = !isPartTime && Boolean(employee?.pf_enabled);
   const monthStr = payroll.month;
+
+  // For the active current month, keep the stored payroll row synced with latest employee rate & PF setting
+  if (monthStr === getTodayIst().slice(0, 7)) {
+    try {
+      const { calculateEmployeeMonthlyPayroll } = await import('./payrollService.js');
+      const liveCalc = await calculateEmployeeMonthlyPayroll(employee.id, monthStr);
+      const inc = Number(payroll.incentive) || 0;
+      const ben = Number(payroll.benefits) || 0;
+      const ded = Number(payroll.deductions) || 0;
+      const adv = Number(payroll.advance_settled) || 0;
+      const liveTotal = Math.max(
+        0,
+        Math.round((liveCalc.basePay + liveCalc.otPay + inc + ben - ded - liveCalc.epfDeduction - adv) * 100) / 100
+      );
+      if (
+        Math.abs(Number(payroll.base_pay || 0) - liveCalc.basePay) > 0.005 ||
+        Math.abs(Number(payroll.ot_pay || 0) - liveCalc.otPay) > 0.005 ||
+        Math.abs(Number(payroll.epf_deduction || 0) - liveCalc.epfDeduction) > 0.005 ||
+        Math.abs(Number(payroll.total_salary || 0) - liveTotal) > 0.005
+      ) {
+        payroll.base_pay = liveCalc.basePay;
+        payroll.ot_pay = liveCalc.otPay;
+        payroll.epf_deduction = liveCalc.epfDeduction;
+        payroll.total_salary = liveTotal;
+        await payroll.save();
+      }
+    } catch (syncErr) {
+      console.warn('Salary slip live-sync notice:', syncErr.message);
+    }
+  }
 
   const [year, month] = monthStr.split('-').map(Number);
   const startDate = `${monthStr}-01`;
@@ -151,8 +183,8 @@ export async function generateSalarySlipBuffer(payrollId) {
     doc.font('Helvetica').text(employee.date_of_joining || '-', col1ValX, startY + 72, { width: col1Width });
 
     doc.font('Helvetica-Bold').text('EPF / UAN No:', col1X, startY + 90);
-    doc.font('Helvetica-Bold').fillColor('#0f4c81').text(
-      isPartTime ? 'Not Applicable' : (employee.epf_number || `TN/MAS/0048123/${employee.employee_code}`),
+    doc.font('Helvetica-Bold').fillColor(pfEnabled ? '#0f4c81' : '#64748b').text(
+      pfEnabled ? (employee.epf_number || `TN/MAS/0048123/${employee.employee_code}`) : 'Not Applicable',
       col1ValX,
       startY + 90,
       { width: col1Width + 10 }
@@ -189,9 +221,9 @@ export async function generateSalarySlipBuffer(payrollId) {
     doc.font('Helvetica-Bold').text('Hourly Rate:', col2X, startY + 72);
     doc.font('Helvetica').text(`${fmtRs(employee.salary_per_hour ?? 0)} / hr`, col2ValX, startY + 72, { width: col2Width, align: 'right' });
 
-    doc.font('Helvetica-Bold').text('EPF Scheme:', col2X, startY + 90);
-    doc.font('Helvetica-Bold').fillColor(isPartTime ? '#64748b' : '#16a34a').text(
-      isPartTime ? 'Exempt (Part-Time)' : 'Statutory Active (12%)',
+    doc.font('Helvetica-Bold').text('PF Scheme:', col2X, startY + 90);
+    doc.font('Helvetica-Bold').fillColor(pfEnabled ? '#16a34a' : '#64748b').text(
+      isPartTime ? 'Exempt (Part-Time)' : (pfEnabled ? 'PF Active (12%)' : 'Not Applicable (No PF)'),
       col2ValX,
       startY + 90,
       { width: col2Width, align: 'right' }
@@ -217,7 +249,7 @@ export async function generateSalarySlipBuffer(payrollId) {
     const otPay = isPartTime ? 0 : Number(payroll.ot_pay || 0);
     const incentive = Number(payroll.incentive || 0);
     const benefits = Number(payroll.benefits || 0);
-    const epfAmt = isPartTime ? 0 : Number(payroll.epf_deduction ?? 0);
+    const epfAmt = pfEnabled ? Number(payroll.epf_deduction ?? 0) : 0;
     const advAmt = Number(payroll.advance_settled || 0);
     const otherDed = Number(payroll.deductions || 0);
 
@@ -228,7 +260,7 @@ export async function generateSalarySlipBuffer(payrollId) {
     // Row 1
     doc.text('Base Pay (Working Hours)', 48, rowY, { width: 145 });
     doc.text(fmtRs(basePay), 195, rowY, { width: 90, align: 'right' });
-    doc.font('Helvetica-Bold').text('EPF (Employee 12%)', 305, rowY, { width: 150 });
+    doc.font('Helvetica-Bold').text(pfEnabled ? 'PF (Employee 12%)' : 'PF (Not Applicable)', 305, rowY, { width: 150 });
     doc.font('Helvetica-Bold').text(fmtRs(epfAmt), 455, rowY, { width: 90, align: 'right' });
     doc.font('Helvetica');
 
@@ -250,7 +282,7 @@ export async function generateSalarySlipBuffer(payrollId) {
     rowY += 19;
     doc.text('Special Allowances', 48, rowY, { width: 145 });
     doc.text(fmtRs(benefits), 195, rowY, { width: 90, align: 'right' });
-    doc.font('Helvetica-Oblique').text('Employer EPF Info (12%)', 305, rowY, { width: 150 });
+    doc.font('Helvetica-Oblique').text(pfEnabled ? 'Employer PF Info (12%)' : 'Employer PF Info (N/A)', 305, rowY, { width: 150 });
     doc.font('Helvetica-Oblique').text(fmtRs(epfAmt), 455, rowY, { width: 90, align: 'right' });
     doc.font('Helvetica');
 
@@ -282,8 +314,10 @@ export async function generateSalarySlipBuffer(payrollId) {
     doc.fontSize(8).font('Helvetica-Oblique').fillColor('#64748b');
     doc.text(
       isPartTime
-        ? '* Part-Time employee compensation is calculated strictly on hourly basis (no OT, EPF, or bonus).'
-        : '* Statutory Note: Employee Provident Fund (EPF) is calculated at 12% on regular base pay.',
+        ? '* Part-Time employee compensation is calculated strictly on hourly basis (no OT, PF, or bonus).'
+        : pfEnabled
+          ? '* PF Note: Employee Provident Fund (PF) is enabled and calculated at 12% on regular base pay.'
+          : '* PF Note: Provident Fund (PF) deduction is optional and not enabled for this employee.',
       45,
       rowY,
       { width: 510 }

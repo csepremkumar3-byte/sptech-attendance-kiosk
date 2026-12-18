@@ -60,6 +60,11 @@ const Employee = sequelize.define('Employee', {
     allowNull: false,
     defaultValue: false,
   },
+  pf_enabled: {
+    type: DataTypes.BOOLEAN, // Optional per-employee PF (12% EPF deduction) — OFF by default
+    allowNull: false,
+    defaultValue: false,
+  },
   attendance_start_date: {
     type: DataTypes.DATEONLY, // Optional per-employee go-live start date configured by HR (overrides global start date)
     allowNull: true,

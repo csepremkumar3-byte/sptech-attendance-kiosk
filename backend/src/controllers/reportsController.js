@@ -3,10 +3,11 @@ import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import { Employee, Attendance, Kiosk, Payroll, LeaveRequest, Shift } from '../models/index.js';
 import { calculateEmployeeMonthlyPayroll } from '../services/payrollService.js';
+import { getTodayIst } from './settingsController.js';
 
 export async function getDashboardStats(req, res) {
   try {
-    const today = new Date().toISOString().split('T')[0];
+    const today = getTodayIst();
     const currentMonth = today.substring(0, 7);
 
     // 1. Total active employees
@@ -472,7 +473,8 @@ export async function exportSalaryExcel(req, res) {
       { header: 'OT Mult', key: 'otMultiplier', width: 10 },
       { header: 'Base Pay (₹)', key: 'basePay', width: 15 },
       { header: 'OT Pay (₹)', key: 'otPay', width: 13 },
-      { header: 'EPF 12% (₹)', key: 'epfDeduction', width: 14 },
+      { header: 'PF Status', key: 'pfStatus', width: 12 },
+      { header: 'PF 12% (₹)', key: 'epfDeduction', width: 13 },
       { header: 'Advance (₹)', key: 'advanceSettlement', width: 14 },
       { header: 'Shortfall Ded (₹)', key: 'shortfallDed', width: 17 },
       { header: 'Net Payable (₹)', key: 'netPayable', width: 17 },
@@ -514,6 +516,7 @@ export async function exportSalaryExcel(req, res) {
         otMultiplier: calc.summary.otMultiplier,
         basePay: calc.basePay,
         otPay: calc.otPay,
+        pfStatus: calc.pfEnabled ? 'PF 12%' : 'No PF',
         epfDeduction: calc.epfDeduction,
         advanceSettlement: calc.advanceSettlement,
         shortfallDed: calc.summary.shortfallDeductionAmount || 0,

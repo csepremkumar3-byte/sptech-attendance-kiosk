@@ -1,5 +1,6 @@
 import { SalaryHistory, Employee, Admin } from '../models/index.js';
 import { logAudit } from '../services/auditService.js';
+import { resyncEmployeePayrolls } from '../services/payrollService.js';
 
 export async function getSalaryHistory(req, res) {
   try {
@@ -32,8 +33,11 @@ export async function reviseSalaryRate(req, res) {
     const employee = await Employee.findByPk(employee_id);
     if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
 
-    const oldRate = employee.salary_per_hour;
+    const oldRate = Number(employee.salary_per_hour) || 0;
     const newRate = parseFloat(new_rate);
+    if (Number.isNaN(newRate) || newRate < 0) {
+      return res.status(400).json({ success: false, message: 'Valid non-negative hourly rate is required' });
+    }
 
     // Compute standard 1-year window if end date is not explicitly provided
     const fromDate = effective_from || new Date().toISOString().split('T')[0];
@@ -68,6 +72,9 @@ export async function reviseSalaryRate(req, res) {
 
     employee.salary_per_hour = newRate;
     await employee.save();
+
+    // Immediately recalculate any saved payroll records for current month & effective month
+    await resyncEmployeePayrolls(employee.id, [String(fromDate).slice(0, 7)]);
 
     await logAudit({
       admin_id: req.user.id,

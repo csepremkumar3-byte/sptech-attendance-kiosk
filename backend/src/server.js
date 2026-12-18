@@ -63,8 +63,13 @@ app.get('/health', (req, res) => {
   });
 });
 
-// API Routes
-app.use('/api', apiRouter);
+// API Routes — strictly no-store so salary/payroll/attendance edits reflect immediately
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+}, apiRouter);
 
 // Direct root aliases for Bonus (prevents 404 regardless of route prefixing)
 app.get('/bonus', authenticate, requireAdmin, bonusCtrl.calculateBonus);

@@ -143,18 +143,21 @@ export async function calculateEmployeeMonthlyPayroll(employeeId, monthStr) {
 
   const totalAdvanceToSettle = pendingAdvances.reduce((sum, adv) => sum + adv.amount, 0);
 
-  // Standard Statutory Employee Provident Fund (EPF): 12% on Base Pay (Full-Time)
-  const epfDeduction = isPartTime ? 0 : Math.round(basePay * 0.12 * 100) / 100;
+  // Optional Employee Provident Fund (EPF): 12% on Base Pay ONLY when explicitly enabled for Full-Time employee
+  const pfEnabled = !isPartTime && Boolean(employee.pf_enabled);
+  const epfDeduction = pfEnabled ? Math.round(basePay * 0.12 * 100) / 100 : 0;
   const estimatedTotal = Math.max(0, Math.round((basePay + otPay - epfDeduction - totalAdvanceToSettle) * 100) / 100);
 
   return {
     employee,
     month: monthStr,
     isPartTime,
+    pfEnabled,
     attendanceStartDate,
     isBeforeStartDate,
     summary: {
       employmentType: isPartTime ? 'PART_TIME' : 'FULL_TIME',
+      pfEnabled,
       presentDays,
       lateDays,
       halfDays,
@@ -273,4 +276,75 @@ export async function processPayrollRecord({
   }
 
   return payroll;
+}
+
+/**
+ * Re-synchronizes existing saved/finalized Payroll rows for an employee whenever their
+ * hourly rate, PF preference, shift, or employment type changes.
+ * Preserves existing incentive, benefits, deductions, and already-settled advances.
+ */
+export async function resyncEmployeePayrolls(employeeId, extraMonths = []) {
+  try {
+    const currentMonth = getTodayIst().slice(0, 7);
+    const monthsSet = new Set([currentMonth]);
+    for (const m of extraMonths || []) {
+      if (typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)) {
+        monthsSet.add(m);
+      }
+    }
+
+    const existingPayrolls = await Payroll.findAll({
+      where: {
+        employee_id: employeeId,
+        month: { [Op.in]: [...monthsSet] },
+      },
+    });
+
+    const updated = [];
+    for (const payroll of existingPayrolls) {
+      const calc = await calculateEmployeeMonthlyPayroll(employeeId, payroll.month);
+      const base_pay = calc.basePay;
+      const ot_pay = calc.otPay;
+      const epf_deduction = calc.epfDeduction;
+      const inc = Number(payroll.incentive) || 0;
+      const ben = Number(payroll.benefits) || 0;
+      const ded = Number(payroll.deductions) || 0;
+      const adv = Number(payroll.advance_settled) || 0;
+
+      const total_salary = Math.max(
+        0,
+        Math.round((base_pay + ot_pay + inc + ben - ded - epf_deduction - adv) * 100) / 100
+      );
+
+      payroll.base_pay = base_pay;
+      payroll.ot_pay = ot_pay;
+      payroll.epf_deduction = epf_deduction;
+      payroll.total_salary = total_salary;
+      await payroll.save();
+      updated.push(payroll);
+    }
+
+    return updated;
+  } catch (err) {
+    console.warn(`Payroll auto-resync notice for employee ${employeeId}:`, err.message);
+    return [];
+  }
+}
+
+/**
+ * Re-synchronizes current-month saved Payroll rows for all active employees on a given shift
+ * (e.g. after Admin changes a shift's OT multiplier).
+ */
+export async function resyncShiftEmployeesCurrentPayroll(shiftId) {
+  try {
+    const employees = await Employee.findAll({
+      where: { shift_id: shiftId, status: 'ACTIVE' },
+      attributes: ['id'],
+    });
+    for (const emp of employees) {
+      await resyncEmployeePayrolls(emp.id);
+    }
+  } catch (err) {
+    console.warn(`Shift payroll auto-resync notice for shift ${shiftId}:`, err.message);
+  }
 }

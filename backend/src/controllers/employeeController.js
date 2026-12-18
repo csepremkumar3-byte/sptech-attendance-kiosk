@@ -12,6 +12,7 @@ import {
   FaceVerificationLog,
 } from '../models/index.js';
 import { logAudit } from '../services/auditService.js';
+import { resyncEmployeePayrolls } from '../services/payrollService.js';
 
 export async function getAllEmployees(req, res) {
   try {
@@ -117,6 +118,7 @@ export async function createEmployee(req, res) {
       status = 'ACTIVE',
       employment_type = 'FULL_TIME',
       no_lunch_punch = false,
+      pf_enabled = false,
       department,
       designation,
       email,
@@ -174,6 +176,7 @@ export async function createEmployee(req, res) {
       ? 'PART_TIME'
       : 'FULL_TIME';
     const resolvedNoLunch = !isHrUser ? Boolean(no_lunch_punch) : false;
+    const resolvedPfEnabled = (!isHrUser && resolvedEmploymentType !== 'PART_TIME') ? Boolean(pf_enabled) : false;
 
     const employee = await Employee.create({
       name: String(name).trim(),
@@ -186,6 +189,7 @@ export async function createEmployee(req, res) {
       status: isHrUser ? 'ACTIVE' : (status || 'ACTIVE'),
       employment_type: resolvedEmploymentType,
       no_lunch_punch: resolvedNoLunch,
+      pf_enabled: resolvedPfEnabled,
       department: resolvedDepartment,
       designation: resolvedDesignation,
       email: email || null,
@@ -345,35 +349,55 @@ export async function updateEmployee(req, res) {
       employee.date_of_joining = String(date_of_joining).trim();
     }
 
+    let payrollInputsChanged = false;
+
     // Check if salary changed
-    if (salary_per_hour !== undefined && salary_per_hour !== '' && parseFloat(salary_per_hour) !== employee.salary_per_hour) {
-      const oldRate = employee.salary_per_hour;
+    if (salary_per_hour !== undefined && salary_per_hour !== '' && salary_per_hour !== null) {
+      const oldRate = Number(employee.salary_per_hour) || 0;
       const newRate = parseFloat(salary_per_hour);
-      const fromDate = new Date().toISOString().split('T')[0];
-      const toDateObj = new Date(fromDate);
-      toDateObj.setFullYear(toDateObj.getFullYear() + 1);
+      if (!Number.isNaN(newRate) && newRate >= 0 && Math.abs(newRate - oldRate) > 1e-6) {
+        const fromDate = new Date().toISOString().split('T')[0];
+        const toDateObj = new Date(fromDate);
+        toDateObj.setFullYear(toDateObj.getFullYear() + 1);
 
-      await SalaryHistory.create({
-        employee_id: employee.id,
-        revised_by: req.user?.id || 1,
-        old_rate: oldRate,
-        new_rate: newRate,
-        effective_from: fromDate,
-        effective_to: toDateObj.toISOString().split('T')[0],
-        reason: salary_revision_reason || 'Administrative salary rate assignment',
-      });
+        await SalaryHistory.create({
+          employee_id: employee.id,
+          revised_by: req.user?.id || 1,
+          old_rate: oldRate,
+          new_rate: newRate,
+          effective_from: fromDate,
+          effective_to: toDateObj.toISOString().split('T')[0],
+          reason: salary_revision_reason || 'Administrative salary rate assignment',
+        });
 
-      employee.salary_per_hour = newRate;
+        employee.salary_per_hour = newRate;
+        payrollInputsChanged = true;
+      }
     }
 
     if (name !== undefined && String(name).trim()) employee.name = String(name).trim();
-    if (shift_id !== undefined) employee.shift_id = shift_id ? parseInt(shift_id, 10) : null;
+    if (shift_id !== undefined) {
+      const nextShiftId = shift_id ? parseInt(shift_id, 10) : null;
+      if (nextShiftId !== employee.shift_id) payrollInputsChanged = true;
+      employee.shift_id = nextShiftId;
+    }
     if (status) employee.status = status;
     if (req.body.employment_type !== undefined) {
-      employee.employment_type = String(req.body.employment_type).toUpperCase() === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME';
+      const nextType = String(req.body.employment_type).toUpperCase() === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME';
+      if (nextType !== employee.employment_type) payrollInputsChanged = true;
+      employee.employment_type = nextType;
+      if (nextType === 'PART_TIME' && employee.pf_enabled) {
+        employee.pf_enabled = false;
+        payrollInputsChanged = true;
+      }
     }
     if (req.body.no_lunch_punch !== undefined) {
       employee.no_lunch_punch = Boolean(req.body.no_lunch_punch);
+    }
+    if (req.body.pf_enabled !== undefined) {
+      const nextPf = employee.employment_type === 'PART_TIME' ? false : Boolean(req.body.pf_enabled);
+      if (nextPf !== Boolean(employee.pf_enabled)) payrollInputsChanged = true;
+      employee.pf_enabled = nextPf;
     }
     if (department !== undefined) employee.department = department;
     if (designation !== undefined) employee.designation = designation;
@@ -424,6 +448,10 @@ export async function updateEmployee(req, res) {
 
     await employee.save();
 
+    if (payrollInputsChanged) {
+      await resyncEmployeePayrolls(employee.id);
+    }
+
     await logAudit({
       admin_id: req.user?.id,
       action: 'UPDATE_EMPLOYEE',
@@ -441,6 +469,8 @@ export async function updateEmployee(req, res) {
         id: employee.id,
         name: employee.name,
         employee_code: employee.employee_code,
+        salary_per_hour: employee.salary_per_hour,
+        pf_enabled: Boolean(employee.pf_enabled),
         status: employee.status,
       }
     });

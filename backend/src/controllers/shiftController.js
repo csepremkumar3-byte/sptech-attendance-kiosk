@@ -1,5 +1,6 @@
 import { Shift, Employee, Attendance } from '../models/index.js';
 import { logAudit } from '../services/auditService.js';
+import { resyncShiftEmployeesCurrentPayroll } from '../services/payrollService.js';
 
 function parseOtMultiplier(val, fallback = 1.0) {
   if (val === undefined || val === null || val === '') return fallback;
@@ -77,6 +78,10 @@ export async function updateShift(req, res) {
     }
 
     await shift.save();
+
+    if (Number(oldData.ot_rate_multiplier) !== Number(shift.ot_rate_multiplier)) {
+      await resyncShiftEmployeesCurrentPayroll(shift.id);
+    }
 
     await logAudit({
       admin_id: req.user?.id,

@@ -152,6 +152,7 @@ export const AdminPage: React.FC = () => {
     date_of_joining: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
     employment_type: 'FULL_TIME' as 'FULL_TIME' | 'PART_TIME',
     no_lunch_punch: false,
+    pf_enabled: false,
     dob: '',
     phone: '',
     email: '',
@@ -349,6 +350,22 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const handleToggleEmployeePf = async (employeeId: number, enablePf: boolean) => {
+    try {
+      const res = await apiRequest(`/employees/${employeeId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ pf_enabled: enablePf }),
+      });
+      if (res.success) {
+        await loadPayrollPreview(payrollMonth);
+        const pRes = await apiRequest('/payroll');
+        if (pRes.success) setPayrolls(pRes.payrolls);
+      }
+    } catch (err: any) {
+      alert(err.message || 'Failed to update PF setting');
+    }
+  };
+
   const openEditEmployeeModal = (emp: any) => {
     setEditingEmpId(emp.id);
     setEmpForm({
@@ -357,6 +374,7 @@ export const AdminPage: React.FC = () => {
       date_of_joining: emp.date_of_joining || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
       employment_type: emp.employment_type === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME',
       no_lunch_punch: Boolean(emp.no_lunch_punch),
+      pf_enabled: emp.employment_type === 'PART_TIME' ? false : Boolean(emp.pf_enabled),
       dob: emp.dob || '',
       phone: emp.phone || '',
       email: emp.email || '',
@@ -1273,6 +1291,11 @@ export const AdminPage: React.FC = () => {
                                   Direct In/Out (8h)
                                 </span>
                               )}
+                              {emp.pf_enabled && emp.employment_type !== 'PART_TIME' && (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-700 text-[9px] font-semibold">
+                                  PF 12%
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -2093,7 +2116,7 @@ export const AdminPage: React.FC = () => {
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="font-bold text-sm text-[#1A1D23]">Monthly Payroll Calculation & Salary Slips</h3>
-                  <p className="text-xs text-slate-500">Period: {payrollMonth} • Statutory EPF (12%) automatically calculated</p>
+                  <p className="text-xs text-slate-500">Period: {payrollMonth} • Optional PF (12%) applied only to PF-enabled employees</p>
                 </div>
                 <button
                   onClick={() => loadPayrollPreview()}
@@ -2110,10 +2133,10 @@ export const AdminPage: React.FC = () => {
                   <thead className="bg-[#F7F8FA] text-slate-600 uppercase tracking-wider text-[10px] border-b border-[#E4E7EB]">
                     <tr>
                       <th className="p-3.5">Employee</th>
-                      <th className="p-3.5">Shift & Hours</th>
+                      <th className="p-3.5">Shift, Rate & Hours</th>
                       <th className="p-3.5">Base Pay</th>
                       <th className="p-3.5">OT Pay</th>
-                      <th className="p-3.5 text-blue-700">EPF (12%)</th>
+                      <th className="p-3.5 text-blue-700">PF (Optional)</th>
                       <th className="p-3.5">Advance</th>
                       <th className="p-3.5">Net Payable</th>
                       <th className="p-3.5">Status</th>
@@ -2135,6 +2158,9 @@ export const AdminPage: React.FC = () => {
                         <td className="p-3.5">
                           <span className="text-slate-700 font-medium block text-[11px]">
                             {p.isPartTime ? 'Part-Time (Hourly)' : (p.employee?.shift?.shift_name || 'Shift')}
+                            <span className="ml-1.5 font-mono font-bold text-[#0F4C81]">
+                              ₹{p.summary?.hourlyRate ?? p.employee?.salary_per_hour ?? 0}/hr
+                            </span>
                           </span>
                           <span className="font-mono text-slate-500 text-[10px] block">
                             {p.summary?.regularHours || 0}h reg{!p.isPartTime ? ` + ${p.summary?.otHours || 0}h OT` : ''}
@@ -2142,7 +2168,7 @@ export const AdminPage: React.FC = () => {
                           <div className="flex flex-wrap gap-1 mt-1">
                             {p.isPartTime && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700 text-[9px] font-semibold">
-                                Hourly Only (No OT / EPF)
+                                Hourly Only (No OT / PF)
                               </span>
                             )}
                             {(p.summary?.sundayCompDays || 0) > 0 && (
@@ -2169,7 +2195,29 @@ export const AdminPage: React.FC = () => {
                         </td>
                         <td className="p-3.5 font-mono text-[#1A1D23]">₹{p.basePay?.toLocaleString() || 0}</td>
                         <td className="p-3.5 font-mono text-amber-700 font-medium">₹{p.otPay?.toLocaleString() || 0}</td>
-                        <td className="p-3.5 font-mono text-blue-700 font-semibold">-₹{(p.epfDeduction ?? 0).toLocaleString()}</td>
+                        <td className="p-3.5">
+                          {p.isPartTime ? (
+                            <span className="font-mono text-slate-400 text-[11px]">Exempt</span>
+                          ) : (
+                            <div className="space-y-1">
+                              <span className={`font-mono font-semibold block ${p.pfEnabled ? 'text-blue-700' : 'text-slate-400'}`}>
+                                {p.pfEnabled ? `-₹${(p.epfDeduction ?? 0).toLocaleString()}` : '₹0'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleEmployeePf(p.employee?.id, !p.pfEnabled)}
+                                title={p.pfEnabled ? 'Click to disable PF deduction for this employee' : 'Click to enable 12% PF deduction for this employee'}
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold border transition cursor-pointer ${
+                                  p.pfEnabled
+                                    ? 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100'
+                                    : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                                }`}
+                              >
+                                {p.pfEnabled ? 'PF 12% On' : 'No PF'}
+                              </button>
+                            </div>
+                          )}
+                        </td>
                         <td className="p-3.5 font-mono text-rose-600 font-medium">-₹{(p.advanceSettlement || 0).toLocaleString()}</td>
                         <td className="p-3.5 font-mono font-bold text-[#0F4C81] text-sm">₹{p.estimatedTotal?.toLocaleString() || 0}</td>
                         <td className="p-3.5">
@@ -2687,12 +2735,14 @@ export const AdminPage: React.FC = () => {
                     <label className="block text-slate-600 mb-1 font-semibold">Employment Type</label>
                     <select
                       value={empForm.employment_type}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextType = e.target.value === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME';
                         setEmpForm({
                           ...empForm,
-                          employment_type: e.target.value === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME',
-                        })
-                      }
+                          employment_type: nextType,
+                          pf_enabled: nextType === 'PART_TIME' ? false : empForm.pf_enabled,
+                        });
+                      }}
                       className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-semibold outline-none focus:border-[#1A73C7]"
                     >
                       <option value="FULL_TIME">Full-Time</option>
@@ -2991,23 +3041,49 @@ export const AdminPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Admin-Only Exception: Direct In/Out Only (No Lunch Punch — Tally 8 Hours) */}
-                <label className="flex items-start space-x-2.5 p-3 rounded-xl bg-sky-50/60 border border-sky-200/80 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(empForm.no_lunch_punch)}
-                    onChange={(e) => setEmpForm({ ...empForm, no_lunch_punch: e.target.checked })}
-                    className="mt-0.5 w-4 h-4 accent-[#1A73C7] rounded cursor-pointer"
-                  />
-                  <div>
-                    <span className="font-bold text-slate-800 block">
-                      Direct In / Out Only (No Lunch Punch — Tally 8 Hours)
-                    </span>
-                    <span className="text-[11px] text-slate-500">
-                      Enable for exception employees who only punch In and Out without Lunch Out / Lunch In.
-                    </span>
-                  </div>
-                </label>
+                {/* Admin-Only Options: Optional PF Deduction & Direct In/Out Exception */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className={`flex items-start space-x-2.5 p-3 rounded-xl border ${
+                    empForm.employment_type === 'PART_TIME'
+                      ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
+                      : 'bg-blue-50/60 border-blue-200/80 cursor-pointer'
+                  }`}>
+                    <input
+                      type="checkbox"
+                      disabled={empForm.employment_type === 'PART_TIME'}
+                      checked={empForm.employment_type === 'PART_TIME' ? false : Boolean(empForm.pf_enabled)}
+                      onChange={(e) => setEmpForm({ ...empForm, pf_enabled: e.target.checked })}
+                      className="mt-0.5 w-4 h-4 accent-[#1A73C7] rounded cursor-pointer"
+                    />
+                    <div>
+                      <span className="font-bold text-slate-800 block">
+                        Enable PF Deduction (12% EPF)
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {empForm.employment_type === 'PART_TIME'
+                          ? 'Not applicable for Part-Time staff.'
+                          : 'Optional — leave unchecked if PF should not be deducted for this employee.'}
+                      </span>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start space-x-2.5 p-3 rounded-xl bg-sky-50/60 border border-sky-200/80 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(empForm.no_lunch_punch)}
+                      onChange={(e) => setEmpForm({ ...empForm, no_lunch_punch: e.target.checked })}
+                      className="mt-0.5 w-4 h-4 accent-[#1A73C7] rounded cursor-pointer"
+                    />
+                    <div>
+                      <span className="font-bold text-slate-800 block">
+                        Direct In / Out Only (No Lunch Punch — Tally 8 Hours)
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        Enable for exception employees who only punch In and Out without Lunch Out / Lunch In.
+                      </span>
+                    </div>
+                  </label>
+                </div>
               </div>
 
               {/* SECTION 6: Face Biometric Enrollment at Registration Time */}
@@ -3467,10 +3543,11 @@ export const AdminPage: React.FC = () => {
                   <label className="block text-slate-600 mb-1 font-semibold">New Hourly Rate (₹)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    min="0"
+                    step="any"
                     required
                     value={salaryForm.new_rate}
-                    onChange={(e) => setSalaryForm({ ...salaryForm, new_rate: parseFloat(e.target.value) })}
+                    onChange={(e) => setSalaryForm({ ...salaryForm, new_rate: e.target.value as any })}
                     className="w-full bg-[#F7F8FA] border border-[#E4E7EB] rounded-xl px-3 py-2 text-[#1A1D23] font-mono font-bold outline-none focus:border-[#1A73C7]"
                   />
                 </div>
@@ -4449,9 +4526,11 @@ export const AdminPage: React.FC = () => {
               {/* 5. Statutory & Work info */}
               <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                 <div>
-                  <span className="text-emerald-800 font-bold block">EPF / UAN Account Number</span>
+                  <span className="text-emerald-800 font-bold block">PF / EPF Status</span>
                   <span className="font-mono text-[#0F4C81] font-bold">
-                    {selectedEmpForProfile.epf_number || `TN/MAS/0048123/${selectedEmpForProfile.employee_code}`}
+                    {selectedEmpForProfile.pf_enabled && selectedEmpForProfile.employment_type !== 'PART_TIME'
+                      ? `PF 12% Enabled${selectedEmpForProfile.epf_number ? ` (${selectedEmpForProfile.epf_number})` : ''}`
+                      : 'No PF (Optional — Not Enabled)'}
                   </span>
                 </div>
                 <div className="flex items-center space-x-3">
